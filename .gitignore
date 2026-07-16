@@ -1,0 +1,18 @@
+# macOS metadata
+.DS_Store
+
+# Swift Package Manager build artifacts and local metadata
+.build/
+.swiftpm/
+Packages/
+
+# Xcode user-specific and generated data
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+
+# Editor-specific settings
+.idea/
+.vscode/
+*.swp
