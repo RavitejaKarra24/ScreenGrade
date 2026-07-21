@@ -48,15 +48,26 @@ let tests: [(String, () throws -> Void)] = [
         try expect(abs(result.blue.last! - 0.78) < 0.0001, "Dim blue peak was incorrect")
         try expect(abs(deepResult.red.last! - 0.52) < 0.0001, "Deep Dim peak was incorrect")
     }),
-    ("Warm Cinema reduces blue more than green", {
-        let result = try LUTGenerator.makeTable(from: identityTable(), preset: .warmCinema)
+    ("Warm Print reduces blue more than green", {
+        let result = try LUTGenerator.makeTable(from: identityTable(), preset: .warmPrint)
         try expect(result.red.last! > result.green.last!, "Warm red should exceed green")
         try expect(result.green.last! > result.blue.last!, "Warm green should exceed blue")
     }),
-    ("Cool Steel reduces red more than green", {
-        let result = try LUTGenerator.makeTable(from: identityTable(), preset: .coolSteel)
-        try expect(result.red.last! < result.green.last!, "Cool Steel red should be below green")
-        try expect(result.green.last! < result.blue.last!, "Cool Steel green should be below blue")
+    ("Cool Print cools the white point", {
+        let result = try LUTGenerator.makeTable(from: identityTable(), preset: .coolPrint)
+        try expect(result.blue.last! > result.green.last!, "Cool blue should exceed green")
+        try expect(result.green.last! > result.red.last!, "Cool green should exceed red")
+    }),
+    ("Dense Print deepens midtones vs Cinema Neutral", {
+        let baseline = try identityTable()
+        let neutral = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
+        let dense = try LUTGenerator.makeTable(from: baseline, preset: .densePrint)
+        try expect(dense.red[512] < neutral.red[512], "Dense Print should sit under Cinema Neutral in midtones")
+    }),
+    ("Matte lifts the black point", {
+        let baseline = try identityTable()
+        let result = try LUTGenerator.makeTable(from: baseline, preset: .matte)
+        try expect(result.red[32] > baseline.red[32], "Matte should lift deep shadows")
     }),
     ("Natural Punch separates shadows and highlights", {
         let baseline = try identityTable()
@@ -88,16 +99,58 @@ let tests: [(String, () throws -> Void)] = [
         try expect(groupedPresets.count == ColorPreset.allCases.count, "A preset is missing from a category")
         try expect(Set(groupedPresets).count == groupedPresets.count, "A preset appears in multiple categories")
     }),
+    ("Only mono presets force grayscale", {
+        for preset in ColorPreset.allCases {
+            let expected = preset.category == .mono
+            try expect(
+                preset.forcesGrayscale == expected,
+                "\(preset) grayscale flag should be \(expected)"
+            )
+        }
+        try expect(
+            ColorPreset.allCases.contains(where: \.forcesGrayscale),
+            "Expected at least one mono preset"
+        )
+    }),
+    ("Noir is harder-contrast mono than Mono", {
+        let baseline = try identityTable()
+        let mono = try LUTGenerator.makeTable(from: baseline, preset: .mono)
+        let noir = try LUTGenerator.makeTable(from: baseline, preset: .noir)
+        try expect(noir.red[256] < mono.red[256], "Noir should crush shadows harder than Mono")
+        try expect(noir.red[768] > mono.red[768], "Noir should push highlights harder than Mono")
+    }),
+    ("Paper Print warms the mono curve", {
+        let result = try LUTGenerator.makeTable(from: identityTable(), preset: .paperPrint)
+        try expect(result.red.last! > result.green.last!, "Paper Print red should exceed green")
+        try expect(result.green.last! > result.blue.last!, "Paper Print green should exceed blue")
+    }),
     ("Controller applies a transformed preset", {
         let provider = MockDisplayGammaProvider()
         let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.warmCinema)
-        try expect(controller.activePreset == .warmCinema, "Active preset did not update")
+        try controller.apply(.warmPrint)
+        try expect(controller.activePreset == .warmPrint, "Active preset did not update")
         try expect(provider.applications.count == 1, "Expected exactly one display write")
+        try expect(provider.grayscaleEnabled == false, "Color presets should not force grayscale")
         try expect(
             provider.applications[0].table.blue.last! < provider.applications[0].table.red.last!,
             "Controller did not write the transformed table"
         )
+    }),
+    ("Mono presets enable and clear system grayscale", {
+        let provider = MockDisplayGammaProvider()
+        let controller = try DisplayColorController(provider: provider)
+        try controller.apply(.noir)
+        try expect(provider.grayscaleEnabled == true, "Noir should enable grayscale")
+        try expect(provider.grayscaleTint == .neutral, "Noir should use neutral mono tint")
+        try controller.apply(.warmPrint)
+        try expect(provider.grayscaleEnabled == false, "Leaving mono should clear grayscale")
+        try controller.apply(.paperPrint)
+        try expect(provider.grayscaleEnabled == true, "Paper Print should enable grayscale")
+        try expect(provider.grayscaleTint == .warm, "Paper Print should use warm mono tint")
+        try controller.apply(.silverScreen)
+        try expect(provider.grayscaleTint == .silver, "Silver Screen should use silver mono tint")
+        controller.shutdown()
+        try expect(provider.grayscaleEnabled == false, "Shutdown should clear grayscale")
     }),
     ("Failed writes preserve the previous preset", {
         let provider = MockDisplayGammaProvider()
@@ -106,7 +159,7 @@ let tests: [(String, () throws -> Void)] = [
         provider.applyError = .applyFailed(1)
 
         do {
-            try controller.apply(.coolSteel)
+            try controller.apply(.densePrint)
             throw TestFailure(description: "The failed display write did not throw")
         } catch let error as DisplayColorError {
             try expect(error == .applyFailed(1), "The wrong display error was reported")
@@ -124,10 +177,10 @@ let tests: [(String, () throws -> Void)] = [
     ("Main-display changes restore and reapply", {
         let provider = MockDisplayGammaProvider()
         let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.coolSteel)
+        try controller.apply(.coolPrint)
         provider.currentDisplayID = 2
         try controller.handleMainDisplayChange()
-        try expect(controller.activePreset == .coolSteel, "Preset was not retained for the new display")
+        try expect(controller.activePreset == .coolPrint, "Preset was not retained for the new display")
         try expect(
             provider.applications.suffix(2).map(\.displayID) == [1, 2],
             "Old and new displays were not updated in order"
@@ -174,6 +227,8 @@ private final class MockDisplayGammaProvider: DisplayGammaProviding {
     var applications: [Application] = []
     var applyError: DisplayColorError?
     var colorSyncRestoreCount = 0
+    var grayscaleEnabled = false
+    var grayscaleTint: GrayscaleTint = .neutral
     let tables: [CGDirectDisplayID: DisplayGammaTable]
 
     init() {
@@ -202,5 +257,14 @@ private final class MockDisplayGammaProvider: DisplayGammaProviding {
 
     func restoreColorSyncSettings() {
         colorSyncRestoreCount += 1
+    }
+
+    func setGrayscaleEnabled(_ enabled: Bool, tint: GrayscaleTint) {
+        grayscaleEnabled = enabled
+        grayscaleTint = tint
+    }
+
+    func isGrayscaleEnabled() -> Bool {
+        grayscaleEnabled
     }
 }

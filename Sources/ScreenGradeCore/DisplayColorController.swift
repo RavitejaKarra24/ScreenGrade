@@ -6,6 +6,8 @@ public protocol DisplayGammaProviding: AnyObject {
     func captureTable(for displayID: CGDirectDisplayID) throws -> DisplayGammaTable
     func applyTable(_ table: DisplayGammaTable, to displayID: CGDirectDisplayID) throws
     func restoreColorSyncSettings()
+    func setGrayscaleEnabled(_ enabled: Bool, tint: GrayscaleTint)
+    func isGrayscaleEnabled() -> Bool
 }
 
 public final class CoreGraphicsDisplayGammaProvider: DisplayGammaProviding {
@@ -82,6 +84,29 @@ public final class CoreGraphicsDisplayGammaProvider: DisplayGammaProviding {
     public func restoreColorSyncSettings() {
         CGDisplayRestoreColorSyncSettings()
     }
+
+    public func setGrayscaleEnabled(_ enabled: Bool, tint: GrayscaleTint) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                DisplayGrayscale.setEnabled(enabled, tint: tint)
+            }
+        } else {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    DisplayGrayscale.setEnabled(enabled, tint: tint)
+                }
+            }
+        }
+    }
+
+    public func isGrayscaleEnabled() -> Bool {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { DisplayGrayscale.isEnabled }
+        }
+        return DispatchQueue.main.sync {
+            MainActor.assumeIsolated { DisplayGrayscale.isEnabled }
+        }
+    }
 }
 
 public final class DisplayColorController {
@@ -100,8 +125,20 @@ public final class DisplayColorController {
 
     public func apply(_ preset: ColorPreset) throws {
         let table = try LUTGenerator.makeTable(from: baseline, preset: preset)
-        try provider.applyTable(table, to: displayID)
-        activePreset = preset
+        let previousGray = provider.isGrayscaleEnabled()
+        let previousPreset = activePreset
+
+        // Grayscale is a separate display-wide transform (not expressible with
+        // per-channel gamma tables alone).
+        provider.setGrayscaleEnabled(preset.forcesGrayscale, tint: preset.grayscaleTint)
+
+        do {
+            try provider.applyTable(table, to: displayID)
+            activePreset = preset
+        } catch {
+            provider.setGrayscaleEnabled(previousGray, tint: previousPreset.grayscaleTint)
+            throw error
+        }
     }
 
     public func handleMainDisplayChange() throws {
@@ -119,6 +156,10 @@ public final class DisplayColorController {
 
         do {
             let table = try LUTGenerator.makeTable(from: baseline, preset: previousPreset)
+            provider.setGrayscaleEnabled(
+                previousPreset.forcesGrayscale,
+                tint: previousPreset.grayscaleTint
+            )
             try provider.applyTable(table, to: displayID)
         } catch {
             restoreBaselineWithFallback()
@@ -133,6 +174,7 @@ public final class DisplayColorController {
     }
 
     private func restoreBaselineWithFallback() {
+        provider.setGrayscaleEnabled(false, tint: .neutral)
         do {
             try provider.applyTable(baseline, to: displayID)
         } catch {

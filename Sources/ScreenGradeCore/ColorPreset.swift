@@ -4,16 +4,14 @@ public enum PresetCategory: String, CaseIterable, Sendable {
     case essentials
     case correction
     case cinema
-    case comfort
-    case stylized
+    case mono
 
     public var displayName: String {
         switch self {
         case .essentials: "ESSENTIALS"
         case .correction: "VIDEO CORRECTION"
         case .cinema: "CINEMA"
-        case .comfort: "COMFORT"
-        case .stylized: "STYLIZED"
+        case .mono: "BLACK & WHITE"
         }
     }
 }
@@ -30,18 +28,15 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
     case deepBlacks
 
     case cinemaNeutral
-    case warmCinema
-    case tealAndAmber
-    case goldenHour
-    case vintageFade
+    case warmPrint
+    case coolPrint
+    case matte
+    case densePrint
 
-    case readingPaper
-    case lateNight
-    case candlelight
-
-    case coolSteel
-    case moonlight
-    case roseTint
+    case mono
+    case noir
+    case silverScreen
+    case paperPrint
 
     public var category: PresetCategory {
         switch self {
@@ -49,12 +44,24 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
             .essentials
         case .brightenDarkVideo, .washedOutFix, .deepBlacks:
             .correction
-        case .cinemaNeutral, .warmCinema, .tealAndAmber, .goldenHour, .vintageFade:
+        case .cinemaNeutral, .warmPrint, .coolPrint, .matte, .densePrint:
             .cinema
-        case .readingPaper, .lateNight, .candlelight:
-            .comfort
-        case .coolSteel, .moonlight, .roseTint:
-            .stylized
+        case .mono, .noir, .silverScreen, .paperPrint:
+            .mono
+        }
+    }
+
+    /// True mono looks also enable the system grayscale transform.
+    public var forcesGrayscale: Bool {
+        category == .mono
+    }
+
+    public var grayscaleTint: GrayscaleTint {
+        switch self {
+        case .paperPrint: .warm
+        case .silverScreen: .silver
+        case .mono, .noir: .neutral
+        default: .neutral
         }
     }
 
@@ -69,16 +76,14 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         case .washedOutFix: "Washed-Out Fix"
         case .deepBlacks: "Deep Blacks"
         case .cinemaNeutral: "Cinema Neutral"
-        case .warmCinema: "Warm Cinema"
-        case .tealAndAmber: "Teal & Amber"
-        case .goldenHour: "Golden Hour"
-        case .vintageFade: "Vintage Fade"
-        case .readingPaper: "Reading Paper"
-        case .lateNight: "Late Night"
-        case .candlelight: "Candlelight"
-        case .coolSteel: "Cool Steel"
-        case .moonlight: "Moonlight"
-        case .roseTint: "Rose Tint"
+        case .warmPrint: "Warm Print"
+        case .coolPrint: "Cool Print"
+        case .matte: "Matte"
+        case .densePrint: "Dense Print"
+        case .mono: "Mono"
+        case .noir: "Noir"
+        case .silverScreen: "Silver Screen"
+        case .paperPrint: "Paper Print"
         }
     }
 
@@ -92,17 +97,15 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         case .brightenDarkVideo: "Open shadows without blowing out highlights"
         case .washedOutFix: "Restore contrast and midtone depth"
         case .deepBlacks: "Dark, punchy blacks for flat-looking video"
-        case .cinemaNeutral: "A balanced film curve without a color cast"
-        case .warmCinema: "Mild theatrical warmth with controlled contrast"
-        case .tealAndAmber: "Cooler shadows and warmer highlights"
-        case .goldenHour: "Strong amber warmth and lifted highlights"
-        case .vintageFade: "Raised blacks, warm whites, and softer contrast"
-        case .readingPaper: "Soft, paper-like warmth for long reading"
-        case .lateNight: "Deep warm tone inspired by 3400K lighting"
-        case .candlelight: "Very warm, low-output night viewing"
-        case .coolSteel: "Crisp blue-steel contrast"
-        case .moonlight: "Dim, cool, and shadow-heavy"
-        case .roseTint: "A subtle magenta-pink wash"
+        case .cinemaNeutral: "Balanced film curve — clean, no cast"
+        case .warmPrint: "Quiet cream warmth with soft highlight roll-off"
+        case .coolPrint: "Clean steel-cool grade for daylight and night"
+        case .matte: "Lifted toe, softer contrast, modern matte finish"
+        case .densePrint: "Richer midtones and deeper print density"
+        case .mono: "True grayscale with a clean, modern curve"
+        case .noir: "True grayscale — crushed blacks, hard contrast"
+        case .silverScreen: "True grayscale — classic studio silver look"
+        case .paperPrint: "True grayscale with warm paper / sepia tint"
         }
     }
 
@@ -144,89 +147,88 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 highlightAdjustment: -0.03
             )
         case .cinemaNeutral:
-            LUTParameters(
-                gamma: 1.04,
-                contrast: 0.32,
-                highlightAdjustment: -0.02
-            )
-        case .warmCinema:
-            LUTParameters(
-                gamma: 1.02,
-                contrast: 0.28,
-                channelGains: RGBAdjustment(red: 1, green: 0.95, blue: 0.84),
-                highlightAdjustment: -0.02
-            )
-        case .tealAndAmber:
-            LUTParameters(
-                gamma: 1.03,
-                contrast: 0.35,
-                channelGains: RGBAdjustment(red: 1, green: 0.98, blue: 0.94),
-                shadowTint: RGBAdjustment(red: -0.035, green: 0.012, blue: 0.055),
-                highlightTint: RGBAdjustment(red: 0.045, green: 0.012, blue: -0.04)
-            )
-        case .goldenHour:
-            LUTParameters(
-                gamma: 0.98,
-                contrast: 0.18,
-                channelGains: RGBAdjustment(red: 1, green: 0.90, blue: 0.68),
-                highlightAdjustment: 0.03,
-                highlightTint: RGBAdjustment(red: 0.035, green: 0.01, blue: -0.03)
-            )
-        case .vintageFade:
-            LUTParameters(
-                gamma: 0.92,
-                contrast: -0.08,
-                outputLevel: 0.92,
-                channelGains: RGBAdjustment(red: 1, green: 0.91, blue: 0.78),
-                blackLift: 0.025,
-                shadowAdjustment: 0.06,
-                highlightAdjustment: -0.07,
-                shadowTint: RGBAdjustment(red: 0.012, green: 0.018, blue: 0.025),
-                highlightTint: RGBAdjustment(red: 0.025, green: 0.005, blue: -0.025)
-            )
-        case .readingPaper:
-            LUTParameters(
-                gamma: 0.98,
-                contrast: -0.10,
-                outputLevel: 0.88,
-                channelGains: RGBAdjustment(red: 1, green: 0.88, blue: 0.70)
-            )
-        case .lateNight:
-            LUTParameters(
-                gamma: 1.02,
-                contrast: 0.05,
-                outputLevel: 0.72,
-                channelGains: RGBAdjustment(red: 1, green: 0.75, blue: 0.48)
-            )
-        case .candlelight:
+            // Clean projection curve — density and roll-off, no white-balance shift.
             LUTParameters(
                 gamma: 1.05,
-                contrast: 0.08,
-                outputLevel: 0.58,
-                channelGains: RGBAdjustment(red: 1, green: 0.62, blue: 0.28)
+                contrast: 0.36,
+                shadowAdjustment: -0.02,
+                highlightAdjustment: -0.03
             )
-        case .coolSteel:
+        case .warmPrint:
+            // Theatrical cream, not orange. Gains stay close to unity.
+            LUTParameters(
+                gamma: 1.04,
+                contrast: 0.30,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.975, blue: 0.915),
+                shadowAdjustment: -0.015,
+                highlightAdjustment: -0.03,
+                shadowTint: RGBAdjustment(red: 0.006, green: 0, blue: -0.008),
+                highlightTint: RGBAdjustment(red: 0.01, green: 0.003, blue: -0.012)
+            )
+        case .coolPrint:
+            // Modern steel-cool — readable skin, no cyan cast.
+            LUTParameters(
+                gamma: 1.05,
+                contrast: 0.34,
+                channelGains: RGBAdjustment(red: 0.95, green: 0.975, blue: 1.0),
+                shadowAdjustment: -0.02,
+                highlightAdjustment: -0.03,
+                shadowTint: RGBAdjustment(red: -0.01, green: 0, blue: 0.012),
+                highlightTint: RGBAdjustment(red: -0.006, green: 0.002, blue: 0.008)
+            )
+        case .matte:
+            // Soft print with a lifted toe — calm, contemporary.
+            LUTParameters(
+                gamma: 0.99,
+                contrast: 0.10,
+                blackLift: 0.016,
+                shadowAdjustment: 0.02,
+                highlightAdjustment: -0.045
+            )
+        case .densePrint:
+            // Heavier midtone density, whisper of warmth, controlled highlights.
+            LUTParameters(
+                gamma: 1.09,
+                contrast: 0.42,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.988, blue: 0.965),
+                shadowAdjustment: -0.03,
+                highlightAdjustment: -0.04
+            )
+        case .mono:
+            LUTParameters(
+                gamma: 1.04,
+                contrast: 0.30,
+                shadowAdjustment: -0.015,
+                highlightAdjustment: -0.025
+            )
+        case .noir:
+            LUTParameters(
+                gamma: 1.18,
+                contrast: 0.95,
+                shadowAdjustment: -0.08,
+                highlightAdjustment: -0.06
+            )
+        case .silverScreen:
             LUTParameters(
                 gamma: 1.02,
-                contrast: 0.40,
-                channelGains: RGBAdjustment(red: 0.78, green: 0.91, blue: 1),
-                shadowTint: RGBAdjustment(red: -0.02, green: 0.005, blue: 0.025)
+                contrast: 0.38,
+                channelGains: RGBAdjustment(red: 0.97, green: 0.99, blue: 1),
+                blackLift: 0.014,
+                shadowAdjustment: -0.01,
+                highlightAdjustment: -0.045,
+                highlightTint: RGBAdjustment(red: -0.01, green: 0.005, blue: 0.015)
             )
-        case .moonlight:
+        case .paperPrint:
             LUTParameters(
-                gamma: 1.08,
-                contrast: 0.22,
-                outputLevel: 0.66,
-                channelGains: RGBAdjustment(red: 0.62, green: 0.78, blue: 1),
-                shadowTint: RGBAdjustment(red: -0.025, green: 0, blue: 0.035)
-            )
-        case .roseTint:
-            LUTParameters(
-                gamma: 0.98,
-                contrast: 0.12,
-                outputLevel: 0.92,
-                channelGains: RGBAdjustment(red: 1, green: 0.80, blue: 0.88),
-                highlightTint: RGBAdjustment(red: 0.025, green: -0.02, blue: 0.01)
+                gamma: 0.97,
+                contrast: 0.18,
+                outputLevel: 0.94,
+                channelGains: RGBAdjustment(red: 1, green: 0.90, blue: 0.72),
+                blackLift: 0.022,
+                shadowAdjustment: 0.03,
+                highlightAdjustment: -0.05,
+                shadowTint: RGBAdjustment(red: 0.015, green: 0.005, blue: -0.02),
+                highlightTint: RGBAdjustment(red: 0.03, green: 0.01, blue: -0.03)
             )
         }
     }

@@ -22,15 +22,20 @@ swift run ScreenGradeSelfTests
 
 ## Presets
 
-The menu groups 19 presets by purpose:
+The menu groups 17 presets by purpose:
 
 - Essentials: Neutral, Natural Punch, Soft, Dim, and Deep Dim
 - Video Correction: Brighten Dark Video, Washed-Out Fix, and Deep Blacks
-- Cinema: Cinema Neutral, Warm Cinema, Teal & Amber, Golden Hour, and Vintage Fade
-- Comfort: Reading Paper, Late Night, and Candlelight
-- Stylized: Cool Steel, Moonlight, and Rose Tint
+- Cinema: Cinema Neutral, Warm Print, Cool Print, Matte, and Dense Print
+- Black & White: Mono, Noir, Silver Screen, and Paper Print
 
-This uses public Core Graphics per-channel gamma tables. It can alter output
-level, contrast, gamma, and white balance, but it is not a full 3D LUT and does
-not independently control saturation or hue. HDR, protected video, True Tone,
-Night Shift, and automatic brightness can affect the visible result.
+Color looks use public Core Graphics per-channel gamma tables. Black & white
+presets enable true grayscale via Accessibility Color Filters plus a Core Image
+overlay fallback, then apply a mono film curve on top — Paper Print adds a warm
+paper/sepia tint, Silver Screen a cool silver cast.
+
+This can alter output level, contrast, gamma, white balance, and grayscale, but
+it is not a full 3D LUT and does not independently control saturation or hue for
+color looks. HDR, protected video, True Tone, Night Shift, and automatic
+brightness can affect the visible result. Grayscale is cleared on Neutral/reset
+and when quitting.

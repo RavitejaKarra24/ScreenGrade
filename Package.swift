@@ -13,7 +13,12 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "ScreenGradeCore"
+            name: "ScreenGradeCore",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("MediaAccessibility"),
+                .linkedFramework("QuartzCore")
+            ]
         ),
         .executableTarget(
             name: "ScreenGrade",
