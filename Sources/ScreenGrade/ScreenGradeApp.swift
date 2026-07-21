@@ -23,7 +23,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let displayController = try DisplayColorController()
             self.displayController = displayController
-            statusBarController = StatusBarController(displayController: displayController)
+
+            let statusBarController = StatusBarController(displayController: displayController)
+            statusBarController.startObservingSession()
+            self.statusBarController = statusBarController
         } catch {
             let alert = NSAlert()
             alert.alertStyle = .critical
@@ -36,5 +39,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         displayController?.shutdown()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Menu-bar accessory: clicking the app again shouldn't create windows.
+        false
     }
 }

@@ -1,84 +1,54 @@
 import AppKit
+import SwiftUI
 import ScreenGradeCore
 
 @MainActor
-final class StatusBarController: NSObject {
-    private let displayController: DisplayColorController
+final class StatusBarController: NSObject, NSPopoverDelegate {
+    private let session: GradeSession
     private let statusItem: NSStatusItem
-    private var presetItems: [ColorPreset: NSMenuItem] = [:]
+    private let popover: NSPopover
+    private var eventMonitor: Any?
 
     init(displayController: DisplayColorController) {
-        self.displayController = displayController
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.session = GradeSession(displayController: displayController)
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.popover = NSPopover()
         super.init()
 
+        configurePopover()
         configureStatusItem()
         observeDisplayChanges()
-        updateCheckmarks()
+        refreshStatusItem()
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        // Event monitor is removed when the popover closes; avoid touching
+        // non-Sendable monitor state from a nonisolated deinit under Swift 6.
+    }
+
+    private func configurePopover() {
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+
+        let rootView = GradePopoverView(session: session) { [weak self] in
+            self?.closePopover()
+        }
+        let hostingController = NSHostingController(rootView: rootView)
+        hostingController.sizingOptions = [.intrinsicContentSize]
+        popover.contentViewController = hostingController
+        popover.contentSize = NSSize(width: 340, height: 560)
     }
 
     private func configureStatusItem() {
-        if let image = NSImage(
-            systemSymbolName: "camera.filters",
-            accessibilityDescription: "ScreenGrade"
-        ) {
-            image.isTemplate = true
-            statusItem.button?.image = image
-        } else {
-            statusItem.button?.title = "SG"
-        }
-        statusItem.button?.toolTip = "ScreenGrade"
+        guard let button = statusItem.button else { return }
 
-        let menu = NSMenu()
-        for (categoryIndex, category) in PresetCategory.allCases.enumerated() {
-            if categoryIndex > 0 {
-                menu.addItem(.separator())
-            }
-
-            let header = NSMenuItem(title: category.displayName, action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-
-            for preset in ColorPreset.allCases where preset.category == category {
-                let item = NSMenuItem(
-                    title: preset.displayName,
-                    action: #selector(selectPreset(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = preset.rawValue
-                item.indentationLevel = 1
-                item.toolTip = preset.summary
-                presetItems[preset] = item
-                menu.addItem(item)
-            }
-        }
-
-        menu.addItem(.separator())
-
-        let resetItem = NSMenuItem(
-            title: "Reset to Neutral",
-            action: #selector(resetToNeutral),
-            keyEquivalent: ""
-        )
-        resetItem.target = self
-        menu.addItem(resetItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: "Quit ScreenGrade",
-            action: #selector(quit),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
-
-        statusItem.menu = menu
+        button.imagePosition = .imageLeading
+        button.action = #selector(togglePopover(_:))
+        button.target = self
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.toolTip = "ScreenGrade"
     }
 
     private func observeDisplayChanges() {
@@ -91,58 +61,108 @@ final class StatusBarController: NSObject {
     }
 
     @objc
-    private func selectPreset(_ sender: NSMenuItem) {
-        guard
-            let rawValue = sender.representedObject as? String,
-            let preset = ColorPreset(rawValue: rawValue)
-        else {
-            return
+    private func togglePopover(_ sender: Any?) {
+        if popover.isShown {
+            closePopover()
+        } else {
+            showPopover()
         }
-
-        apply(preset)
     }
 
-    @objc
-    private func resetToNeutral() {
-        apply(.neutral)
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+
+        // Keep the accessory app responsive for hover/keyboard inside the popover.
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        button.highlight(true)
+        startEventMonitor()
     }
 
-    @objc
-    private func quit() {
-        displayController.shutdown()
-        NSApp.terminate(nil)
+    private func closePopover() {
+        popover.performClose(nil)
+        statusItem.button?.highlight(false)
+        stopEventMonitor()
+    }
+
+    private func startEventMonitor() {
+        stopEventMonitor()
+        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                self?.closePopover()
+            }
+        }
+    }
+
+    private func stopEventMonitor() {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
     }
 
     @objc
     private func screenParametersDidChange() {
-        do {
-            try displayController.handleMainDisplayChange()
-        } catch {
-            showError(error)
-        }
-        updateCheckmarks()
+        session.handleMainDisplayChange()
+        refreshStatusItem()
     }
 
-    private func apply(_ preset: ColorPreset) {
-        do {
-            try displayController.apply(preset)
-        } catch {
-            showError(error)
+    private func refreshStatusItem() {
+        guard let button = statusItem.button else { return }
+
+        let symbolName = session.isGrading ? "camera.filters" : "camera.filters"
+        let image = NSImage(
+            systemSymbolName: symbolName,
+            accessibilityDescription: "ScreenGrade"
+        )
+        image?.isTemplate = true
+        button.image = image
+
+        if session.isGrading {
+            let title = session.activePreset.compactName
+            button.title = " \(title)"
+            button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            button.toolTip = "ScreenGrade — \(session.activePreset.displayName)"
+        } else {
+            button.title = ""
+            button.toolTip = "ScreenGrade — Neutral"
         }
-        updateCheckmarks()
     }
 
-    private func updateCheckmarks() {
-        for (preset, item) in presetItems {
-            item.state = preset == displayController.activePreset ? .on : .off
-        }
+    // MARK: - NSPopoverDelegate
+
+    func popoverDidShow(_ notification: Notification) {
+        refreshStatusItem()
     }
 
-    private func showError(_ error: Error) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Couldn’t Apply Color Preset"
-        alert.informativeText = error.localizedDescription
-        alert.runModal()
+    func popoverDidClose(_ notification: Notification) {
+        statusItem.button?.highlight(false)
+        stopEventMonitor()
+        refreshStatusItem()
+    }
+
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        true
+    }
+}
+
+// Observe session changes from the status item without coupling SwiftUI deeply.
+extension StatusBarController {
+    /// Call after constructing so the status item tracks live grade changes.
+    func startObservingSession() {
+        // @Observable has no classic publisher; poll via withObservationTracking loop.
+        observeSessionChanges()
+    }
+
+    private func observeSessionChanges() {
+        withObservationTracking {
+            _ = session.activePreset
+            _ = session.errorMessage
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.refreshStatusItem()
+                self?.observeSessionChanges()
+            }
+        }
     }
 }

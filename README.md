@@ -4,6 +4,10 @@ ScreenGrade is a local macOS menu-bar utility that applies preset RGB transfer
 curves to the main display. It starts in Neutral on every launch and restores
 the captured display calibration when reset or quit.
 
+Click the menu-bar icon to open a compact grade panel: looks are grouped by
+purpose, each with a tone-strip preview of its shadow → highlight character.
+While a grade is active, the status item shows the look name next to the icon.
+
 ## Build and run
 
 ```sh
@@ -22,7 +26,7 @@ swift run ScreenGradeSelfTests
 
 ## Presets
 
-The menu groups 17 presets by purpose:
+The panel groups 17 presets by purpose:
 
 - Essentials: Neutral, Natural Punch, Soft, Dim, and Deep Dim
 - Video Correction: Brighten Dark Video, Washed-Out Fix, and Deep Blacks
