@@ -11,7 +11,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     init(displayController: DisplayColorController) {
         self.session = GradeSession(displayController: displayController)
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.popover = NSPopover()
         super.init()
 
@@ -44,7 +44,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private func configureStatusItem() {
         guard let button = statusItem.button else { return }
 
-        button.imagePosition = .imageLeading
+        button.imagePosition = .imageOnly
         button.action = #selector(togglePopover(_:))
         button.target = self
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -118,15 +118,10 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         image?.isTemplate = true
         button.image = image
 
-        if session.isGrading {
-            let title = session.activePreset.compactName
-            button.title = " \(title)"
-            button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-            button.toolTip = "ScreenGrade — \(session.activePreset.displayName)"
-        } else {
-            button.title = ""
-            button.toolTip = "ScreenGrade — Neutral"
-        }
+        button.title = ""
+        button.toolTip = session.isGrading
+            ? "ScreenGrade — \(session.activePreset.displayName)"
+            : "ScreenGrade — Neutral"
     }
 
     // MARK: - NSPopoverDelegate
