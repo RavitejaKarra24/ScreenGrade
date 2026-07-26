@@ -1,0 +1,19 @@
+name: Validate macOS app
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run domain self-tests
+        run: swift run ScreenGradeSelfTests
+      - name: Build and validate the distributable app
+        run: |
+          ./scripts/build-app.sh
+          test -x "dist/ScreenGrade.app/Contents/MacOS/ScreenGrade"
+          plutil -lint "dist/ScreenGrade.app/Contents/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "dist/ScreenGrade.app"
