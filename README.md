@@ -4,6 +4,11 @@ ScreenGrade is a local macOS menu-bar utility that applies preset RGB transfer
 curves to the main display. It starts in Neutral on every launch and restores
 the captured display calibration when reset or quit.
 
+The included looks are tuned for the M4 MacBook Air’s 500-nit, P3, color-accurate
+Liquid Retina IPS display. They favor restrained tonal shaping, preserve the
+native white point, and retain near-black detail rather than simulating OLED-black
+contrast. Disable True Tone and Night Shift when evaluating a grade.
+
 Click the menu-bar icon to open a compact grade panel: looks are grouped by
 purpose, each with a tone-strip preview of its shadow → highlight character.
 While a grade is active, the status item shows the look name next to the icon.
@@ -26,12 +31,12 @@ swift run ScreenGradeSelfTests
 
 ## Presets
 
-The panel groups 17 presets by purpose:
+The panel groups 22 presets by purpose:
 
-- Essentials: Neutral, Natural Punch, Soft, Dim, and Deep Dim
-- Video Correction: Brighten Dark Video, Washed-Out Fix, and Deep Blacks
-- Cinema: Cinema Neutral, Warm Print, Cool Print, Matte, and Dense Print
-- Black & White: Mono, Noir, Silver Screen, and Paper Print
+- Essentials: Neutral, Natural Punch, Open Air, Dim, and Deep Dim
+- Video Correction: Low-Light Lift, Washed-Out Fix, and Shadow Detail
+- Cinema: Cinema Neutral, Warm Print, Cool Print, Matte, Dense Print, Golden Hour, Blue Hour, Velvet Night, and Sunwash
+- Black & White: Mono, Noir, Silver Screen, Paper Print, and High Key
 
 Color looks use public Core Graphics per-channel gamma tables. Black & white
 presets enable true grayscale via Accessibility Color Filters plus a Core Image

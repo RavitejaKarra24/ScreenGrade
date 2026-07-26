@@ -40,13 +40,28 @@ let tests: [(String, () throws -> Void)] = [
             }
         }
     }),
+    ("Color grades respect the MacBook Air's calibrated white point", {
+        for preset in ColorPreset.allCases where !preset.forcesGrayscale {
+            let gains = preset.parameters.channelGains
+            for gain in [gains.red, gains.green, gains.blue] {
+                try expect(
+                    (0.97...1).contains(gain),
+                    "\(preset) shifts the calibrated P3 white point too far"
+                )
+            }
+            try expect(
+                preset.parameters.blackLift <= 0.012,
+                "\(preset) lifts the IPS black floor too far"
+            )
+        }
+    }),
     ("Dim levels lower peak output", {
         let result = try LUTGenerator.makeTable(from: identityTable(), preset: .dim)
         let deepResult = try LUTGenerator.makeTable(from: identityTable(), preset: .deepDim)
-        try expect(abs(result.red.last! - 0.78) < 0.0001, "Dim red peak was incorrect")
-        try expect(abs(result.green.last! - 0.78) < 0.0001, "Dim green peak was incorrect")
-        try expect(abs(result.blue.last! - 0.78) < 0.0001, "Dim blue peak was incorrect")
-        try expect(abs(deepResult.red.last! - 0.52) < 0.0001, "Deep Dim peak was incorrect")
+        try expect(abs(result.red.last! - 0.80) < 0.0001, "Dim red peak was incorrect")
+        try expect(abs(result.green.last! - 0.80) < 0.0001, "Dim green peak was incorrect")
+        try expect(abs(result.blue.last! - 0.80) < 0.0001, "Dim blue peak was incorrect")
+        try expect(abs(deepResult.red.last! - 0.60) < 0.0001, "Deep Dim peak was incorrect")
     }),
     ("Warm Print reduces blue more than green", {
         let result = try LUTGenerator.makeTable(from: identityTable(), preset: .warmPrint)
@@ -74,6 +89,24 @@ let tests: [(String, () throws -> Void)] = [
         let result = try LUTGenerator.makeTable(from: baseline, preset: .naturalPunch)
         try expect(result.red[256] < baseline.red[256], "Natural Punch did not darken shadows")
         try expect(result.red[767] > baseline.red[767], "Natural Punch did not lift highlights")
+    }),
+    ("Open Air opens midtones without becoming a flat curve", {
+        let baseline = try identityTable()
+        let result = try LUTGenerator.makeTable(from: baseline, preset: .openAir)
+        try expect(result.red[256] > baseline.red[256], "Open Air did not lift the lower midtones")
+        try expect(result.red[767] > baseline.red[767] - 0.02, "Open Air lost too much highlight energy")
+    }),
+    ("Low-Light Lift reveals dark video detail", {
+        let baseline = try identityTable()
+        let result = try LUTGenerator.makeTable(from: baseline, preset: .lowLightLift)
+        try expect(result.red[128] > baseline.red[128], "Low-Light Lift did not open deep shadows")
+        try expect(result.red[896] < 0.94, "Low-Light Lift pushed bright tones too close to clipping")
+    }),
+    ("Shadow Detail protects near blacks from a crushed look", {
+        let baseline = try identityTable()
+        let detail = try LUTGenerator.makeTable(from: baseline, preset: .shadowDetail)
+        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
+        try expect(detail.red[128] > cinema.red[128], "Shadow Detail did not preserve more near-black detail")
     }),
     ("Washed-Out Fix darkens midtones", {
         let baseline = try identityTable()
@@ -119,10 +152,30 @@ let tests: [(String, () throws -> Void)] = [
         try expect(noir.red[256] < mono.red[256], "Noir should crush shadows harder than Mono")
         try expect(noir.red[768] > mono.red[768], "Noir should push highlights harder than Mono")
     }),
+    ("Golden Hour and Blue Hour carry distinct white points", {
+        let baseline = try identityTable()
+        let golden = try LUTGenerator.makeTable(from: baseline, preset: .goldenHour)
+        let blue = try LUTGenerator.makeTable(from: baseline, preset: .blueHour)
+        try expect(golden.red.last! > golden.blue.last!, "Golden Hour should warm the white point")
+        try expect(blue.blue.last! > blue.red.last!, "Blue Hour should cool the white point")
+    }),
+    ("Velvet Night opens shadows and Sunwash lifts the toe", {
+        let baseline = try identityTable()
+        let velvet = try LUTGenerator.makeTable(from: baseline, preset: .velvetNight)
+        let sunwash = try LUTGenerator.makeTable(from: baseline, preset: .sunwash)
+        try expect(velvet.blue[128] > baseline.blue[128], "Velvet Night did not reveal night detail")
+        try expect(sunwash.red[32] > baseline.red[32], "Sunwash did not lift the black point")
+    }),
     ("Paper Print warms the mono curve", {
         let result = try LUTGenerator.makeTable(from: identityTable(), preset: .paperPrint)
         try expect(result.red.last! > result.green.last!, "Paper Print red should exceed green")
         try expect(result.green.last! > result.blue.last!, "Paper Print green should exceed blue")
+    }),
+    ("High Key is an airy grayscale curve", {
+        let baseline = try identityTable()
+        let result = try LUTGenerator.makeTable(from: baseline, preset: .highKey)
+        try expect(result.red[256] > baseline.red[256], "High Key did not lift the lower midtones")
+        try expect(ColorPreset.highKey.forcesGrayscale, "High Key should force grayscale")
     }),
     ("Controller applies a transformed preset", {
         let provider = MockDisplayGammaProvider()
