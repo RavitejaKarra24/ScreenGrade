@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="ScreenGrade app icon">
+  <defs>
+    <linearGradient id="shell" x1="124" y1="74" x2="882" y2="970" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#17213a"/>
+      <stop offset="0.43" stop-color="#16182e"/>
+      <stop offset="1" stop-color="#351428"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="185" y1="286" x2="847" y2="736" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#172a49"/>
+      <stop offset="0.46" stop-color="#282241"/>
+      <stop offset="1" stop-color="#552337"/>
+    </linearGradient>
+    <linearGradient id="grade" x1="248" y1="450" x2="777" y2="450" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38C7E6"/>
+      <stop offset="0.27" stop-color="#5C7BFF"/>
+      <stop offset="0.53" stop-color="#C55DDB"/>
+      <stop offset="0.77" stop-color="#F07883"/>
+      <stop offset="1" stop-color="#F5BE58"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(730 270) rotate(129.3) scale(496.456)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B071FF" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#B071FF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="92" y="164" width="840" height="676" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#040610" flood-opacity=".62"/>
+    </filter>
+    <filter id="soft" x="128" y="166" width="784" height="618" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <clipPath id="tile"><rect x="32" y="32" width="960" height="960" rx="224"/></clipPath>
+    <clipPath id="display"><rect x="160" y="210" width="704" height="606" rx="132"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#shell)"/>
+    <circle cx="742" cy="254" r="426" fill="url(#glow)"/>
+    <path d="M-4 808C216 636 441 698 620 814c124 81 280 92 416-14v242H-4V808Z" fill="#6D2342" opacity=".23"/>
+    <path d="M45 196C280 78 549 105 791 183" fill="none" stroke="#B6D8FF" stroke-opacity=".12" stroke-width="2"/>
+    <path d="M111 884C372 965 649 926 924 770" fill="none" stroke="#FFB2A7" stroke-opacity=".1" stroke-width="2"/>
+
+    <g filter="url(#shadow)">
+      <rect x="160" y="210" width="704" height="606" rx="132" fill="#090E1D"/>
+      <rect x="174" y="224" width="676" height="578" rx="119" fill="url(#screen)" stroke="#C6D2F8" stroke-opacity=".16" stroke-width="3"/>
+    </g>
+
+    <g clip-path="url(#display)">
+      <ellipse cx="710" cy="300" rx="280" ry="190" fill="#AF6CFF" opacity=".14" filter="url(#soft)"/>
+      <ellipse cx="289" cy="677" rx="236" ry="138" fill="#20C3E9" opacity=".1" filter="url(#soft)"/>
+      <path d="M179 612C304 505 406 574 499 637c94 64 202 37 357-119v314H173V612h6Z" fill="#101C35" opacity=".78"/>
+      <path d="M159 659C288 570 406 634 501 706c109 82 220 45 365-76v186H159V659Z" fill="#071226" opacity=".58"/>
+
+      <path d="M245 596C300 585 334 539 365 491c44-69 82-109 148-101 73 9 86 86 147 93 50 6 78-54 119-116" fill="none" stroke="#0D1221" stroke-opacity=".52" stroke-width="42" stroke-linecap="round"/>
+      <path d="M245 596C300 585 334 539 365 491c44-69 82-109 148-101 73 9 86 86 147 93 50 6 78-54 119-116" fill="none" stroke="url(#grade)" stroke-width="23" stroke-linecap="round"/>
+      <path d="M245 596C300 585 334 539 365 491c44-69 82-109 148-101 73 9 86 86 147 93 50 6 78-54 119-116" fill="none" stroke="#FFF7E8" stroke-opacity=".34" stroke-width="3.5" stroke-linecap="round"/>
+
+      <g fill="#F8FAFF">
+        <circle cx="245" cy="596" r="17"/>
+        <circle cx="513" cy="390" r="17"/>
+        <circle cx="660" cy="483" r="17"/>
+        <circle cx="779" cy="367" r="17"/>
+      </g>
+      <g fill="url(#grade)">
+        <circle cx="245" cy="596" r="10"/>
+        <circle cx="513" cy="390" r="10"/>
+        <circle cx="660" cy="483" r="10"/>
+        <circle cx="779" cy="367" r="10"/>
+      </g>
+    </g>
+
+    <g transform="translate(512 738)">
+      <rect x="-135" y="-15" width="270" height="30" rx="15" fill="#070B16" opacity=".64"/>
+      <rect x="-119" y="-8" width="238" height="16" rx="8" fill="url(#grade)"/>
+      <circle cx="-119" cy="0" r="12" fill="#44C9E6"/>
+      <circle cx="119" cy="0" r="12" fill="#F6BA5A"/>
+    </g>
+
+    <rect x="33.5" y="33.5" width="957" height="957" rx="222.5" fill="none" stroke="#D6E6FF" stroke-opacity=".16" stroke-width="3"/>
+  </g>
+</svg>
