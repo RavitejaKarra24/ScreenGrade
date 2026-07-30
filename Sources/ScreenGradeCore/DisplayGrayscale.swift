@@ -39,6 +39,15 @@ enum DisplayGrayscale {
             accessibilitySnapshot = nil
         }
     }
+
+    /// Undo a grayscale filter left behind by a previous run that never got to
+    /// clean up — a crash, a force quit, or a `SIGKILL`. The filter is a
+    /// persistent system-wide preference, so without this the user's whole Mac
+    /// stays gray with nothing pointing back at ScreenGrade.
+    static func recoverInterruptedGrayscale() {
+        guard !enabled else { return }
+        AccessibilityColorFilter.restoreOrphanedSnapshot()
+    }
 }
 
 // MARK: - Accessibility Color Filters (MediaAccessibility)
@@ -93,6 +102,11 @@ private enum AccessibilityColorFilter {
             grayscaleIntensity: getGray(colorCategory)
         )
 
+        // Persist before touching anything. If this process dies between here
+        // and `restore`, the next launch is the only thing that can put the
+        // user's settings back.
+        persist(snapshot)
+
         suspend?(true)
         setType(colorCategory, grayscaleType)
         setGray(colorCategory, 1.0)
@@ -118,6 +132,49 @@ private enum AccessibilityColorFilter {
         setGray(colorCategory, snapshot.grayscaleIntensity)
         suspend?(false)
         postSettingsChanged()
+        persist(nil)
+    }
+
+    /// Restore a snapshot that a previous run persisted but never consumed.
+    static func restoreOrphanedSnapshot() {
+        guard let orphaned = loadPersisted() else { return }
+        restore(orphaned)
+    }
+
+    // MARK: - Snapshot persistence
+
+    private static let snapshotKey = "ScreenGrade.accessibilityColorFilterSnapshot"
+
+    private static func persist(_ snapshot: AccessibilitySnapshot?) {
+        let defaults = UserDefaults.standard
+        guard let snapshot else {
+            defaults.removeObject(forKey: snapshotKey)
+            return
+        }
+        defaults.set(
+            [
+                "enabled": snapshot.enabled,
+                "type": snapshot.type,
+                "grayscaleIntensity": snapshot.grayscaleIntensity
+            ],
+            forKey: snapshotKey
+        )
+    }
+
+    private static func loadPersisted() -> AccessibilitySnapshot? {
+        guard
+            let stored = UserDefaults.standard.dictionary(forKey: snapshotKey),
+            let enabled = stored["enabled"] as? Bool,
+            let type = stored["type"] as? Int,
+            let intensity = stored["grayscaleIntensity"] as? Double
+        else {
+            return nil
+        }
+        return AccessibilitySnapshot(
+            enabled: enabled,
+            type: type,
+            grayscaleIntensity: intensity
+        )
     }
 
     private static func postSettingsChanged() {

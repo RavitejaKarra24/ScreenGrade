@@ -8,6 +8,7 @@ public protocol DisplayGammaProviding: AnyObject {
     func restoreColorSyncSettings()
     func setGrayscaleEnabled(_ enabled: Bool, tint: GrayscaleTint)
     func isGrayscaleEnabled() -> Bool
+    func recoverInterruptedGrayscale()
 }
 
 public final class CoreGraphicsDisplayGammaProvider: DisplayGammaProviding {
@@ -107,6 +108,20 @@ public final class CoreGraphicsDisplayGammaProvider: DisplayGammaProviding {
             MainActor.assumeIsolated { DisplayGrayscale.isEnabled }
         }
     }
+
+    public func recoverInterruptedGrayscale() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                DisplayGrayscale.recoverInterruptedGrayscale()
+            }
+        } else {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    DisplayGrayscale.recoverInterruptedGrayscale()
+                }
+            }
+        }
+    }
 }
 
 public final class DisplayColorController {
@@ -121,6 +136,11 @@ public final class DisplayColorController {
         let displayID = provider.mainDisplayID()
         self.displayID = displayID
         self.baseline = try provider.captureTable(for: displayID)
+
+        // A previous run may have been killed while a mono look was active,
+        // leaving the system-wide grayscale filter on. Clear it before we
+        // capture any further state.
+        provider.recoverInterruptedGrayscale()
     }
 
     public func apply(_ preset: ColorPreset) throws {
@@ -144,6 +164,10 @@ public final class DisplayColorController {
     public func handleMainDisplayChange() throws {
         let newDisplayID = provider.mainDisplayID()
         guard newDisplayID != displayID else {
+            // Same display, but this notification also fires for sleep/wake and
+            // mode changes, which can reset the transfer table underneath us.
+            // Re-assert the grade so the UI never claims a look that is gone.
+            try reapplyActivePreset()
             return
         }
 
@@ -171,6 +195,18 @@ public final class DisplayColorController {
     public func shutdown() {
         restoreBaselineWithFallback()
         activePreset = .neutral
+    }
+
+    private func reapplyActivePreset() throws {
+        guard activePreset != .neutral else {
+            return
+        }
+        let table = try LUTGenerator.makeTable(from: baseline, preset: activePreset)
+        provider.setGrayscaleEnabled(
+            activePreset.forcesGrayscale,
+            tint: activePreset.grayscaleTint
+        )
+        try provider.applyTable(table, to: displayID)
     }
 
     private func restoreBaselineWithFallback() {

@@ -2,17 +2,25 @@ import Foundation
 
 public enum PresetCategory: String, CaseIterable, Sendable {
     case essentials
-    case correction
+    case signature
     case cinema
+    case correction
     case mono
 
-    public var displayName: String {
+    public var title: String {
         switch self {
-        case .essentials: "ESSENTIALS"
-        case .correction: "VIDEO CORRECTION"
-        case .cinema: "CINEMA"
-        case .mono: "BLACK & WHITE"
+        case .essentials: "Essentials"
+        case .signature: "Signature"
+        case .cinema: "Cinema"
+        case .correction: "Video Correction"
+        case .mono: "Black & White"
         }
+    }
+
+    /// Looks whose job is accuracy, not character. These stay near the panel's
+    /// calibrated white point; the expressive categories are free to leave it.
+    public var isRestrained: Bool {
+        self == .essentials || self == .correction
     }
 }
 
@@ -22,6 +30,17 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
     case openAir
     case dim
     case deepDim
+
+    case blockbuster
+    case bleachBypass
+    case fadedFilm
+    case crossProcess
+    case chrome
+    case threeStrip
+    case moonlight
+    case ember
+    case vintageReel
+    case nordic
 
     case lowLightLift
     case washedOutFix
@@ -47,6 +66,9 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .neutral, .naturalPunch, .openAir, .dim, .deepDim:
             .essentials
+        case .blockbuster, .bleachBypass, .fadedFilm, .crossProcess, .chrome,
+             .threeStrip, .moonlight, .ember, .vintageReel, .nordic:
+            .signature
         case .lowLightLift, .washedOutFix, .shadowDetail:
             .correction
         case .cinemaNeutral, .warmPrint, .coolPrint, .matte, .densePrint,
@@ -66,7 +88,6 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .paperPrint: .warm
         case .silverScreen: .silver
-        case .mono, .noir, .highKey: .neutral
         default: .neutral
         }
     }
@@ -78,6 +99,16 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         case .openAir: "Open Air"
         case .dim: "Dim — 80%"
         case .deepDim: "Deep Dim — 60%"
+        case .blockbuster: "Blockbuster"
+        case .bleachBypass: "Bleach Bypass"
+        case .fadedFilm: "Faded Film"
+        case .crossProcess: "Cross Process"
+        case .chrome: "Chrome"
+        case .threeStrip: "Three-Strip"
+        case .moonlight: "Moonlight"
+        case .ember: "Ember — 82%"
+        case .vintageReel: "Vintage Reel"
+        case .nordic: "Nordic"
         case .lowLightLift: "Low-Light Lift"
         case .washedOutFix: "Washed-Out Fix"
         case .shadowDetail: "Shadow Detail"
@@ -105,6 +136,16 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         case .openAir: "Open midtones and gentle highlight roll-off — never flat"
         case .dim: "Moderately lower the entire display output"
         case .deepDim: "Strong dimming for a dark room"
+        case .blockbuster: "Teal shadows against warm skin — the modern trailer look"
+        case .bleachBypass: "Silver, hard, and stripped back — retained-silver contrast"
+        case .fadedFilm: "Milky blue shadows and cream highlights, like aged stock"
+        case .crossProcess: "Cyan shadows and acid highlights from a deliberate mis-develop"
+        case .chrome: "Punchy transparency film — deep blues, snapping highlights"
+        case .threeStrip: "Saturated primaries and inky separation from early color"
+        case .moonlight: "Cool, dim, and open — night without losing the picture"
+        case .ember: "Deep amber warmth for late reading; far past Night Shift"
+        case .vintageReel: "Sun-bleached seventies print with warm, lifted blacks"
+        case .nordic: "Cool daylight, clean whites, and calm restrained contrast"
         case .lowLightLift: "Reveal low-light detail while protecting bright sources"
         case .washedOutFix: "Restore contrast and midtone depth"
         case .shadowDetail: "Ground the image while keeping detail in the near blacks"
@@ -129,8 +170,12 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .neutral:
             .identity
-        // The M4 MacBook Air's calibrated P3 IPS panel rewards tonal shaping, not large color shifts.
-        // These curves preserve the native white point and avoid pretending its LCD black floor is OLED.
+
+        // MARK: Essentials
+        //
+        // The M4 MacBook Air's calibrated P3 IPS panel rewards tonal shaping, not
+        // large color shifts. These curves preserve the native white point and
+        // avoid pretending its LCD black floor is OLED.
         case .naturalPunch:
             LUTParameters(contrast: 0.14)
         case .openAir:
@@ -145,6 +190,168 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
             LUTParameters(gamma: 1.02, contrast: 0.03, outputLevel: 0.80)
         case .deepDim:
             LUTParameters(gamma: 1.04, contrast: 0.05, outputLevel: 0.60)
+
+        // MARK: Signature
+        //
+        // These looks use the full engine: per-channel gamma and contrast, a
+        // shifted contrast pivot, per-channel black lift, and three-way tinting.
+        // A 1D per-channel table still cannot touch saturation directly, so
+        // apparent saturation is built by letting the channel curves diverge —
+        // which is how a real film stock produces its palette anyway.
+        case .blockbuster:
+            // Teal pulled into the toe, warmth held in the mids and highlights, so
+            // skin stays believable while the background goes cold.
+            LUTParameters(
+                gamma: 1.01,
+                contrast: 0.30,
+                contrastPivot: 0.46,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.985, blue: 0.965),
+                channelContrast: RGBAdjustment(red: 1.06, green: 1.0, blue: 0.92),
+                shadowAdjustment: -0.012,
+                highlightAdjustment: -0.028,
+                shadowTint: RGBAdjustment(red: -0.014, green: 0, blue: 0.020),
+                midtoneTint: RGBAdjustment(red: 0.008, green: 0.002, blue: -0.010),
+                highlightTint: RGBAdjustment(red: 0.014, green: 0.004, blue: -0.016)
+            )
+        case .bleachBypass:
+            // Retained silver: very steep, pivot low so the density lands in the
+            // shadows, and the channels kept close together so it reads desaturated.
+            LUTParameters(
+                gamma: 1.05,
+                contrast: 0.52,
+                contrastPivot: 0.47,
+                channelGains: RGBAdjustment(red: 0.985, green: 0.99, blue: 0.995),
+                channelContrast: RGBAdjustment(red: 1.0, green: 1.0, blue: 1.04),
+                shadowAdjustment: -0.030,
+                highlightAdjustment: -0.015,
+                highlightTint: RGBAdjustment(red: -0.004, green: 0.001, blue: 0.006)
+            )
+        case .fadedFilm:
+            // The signature of aged stock is a blue toe that never reaches black.
+            // Per-channel black lift is what makes this possible at all.
+            LUTParameters(
+                gamma: 0.985,
+                contrast: 0.08,
+                contrastPivot: 0.53,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.99, blue: 0.97),
+                blackLift: 0.010,
+                channelBlackLift: RGBAdjustment(red: 0.006, green: 0.010, blue: 0.020),
+                shadowAdjustment: 0.010,
+                highlightAdjustment: -0.040,
+                midtoneTint: RGBAdjustment(red: 0.006, green: 0.002, blue: -0.006),
+                highlightTint: RGBAdjustment(red: 0.008, green: 0.003, blue: -0.008)
+            )
+        case .crossProcess:
+            // Developing slide film in print chemistry wrecks the blue curve.
+            // Blue gets a flatter contrast, a raised gamma, and a lifted toe.
+            // The toe has to be generous: a gamma above 1 and the contrast blend
+            // both eat into it, so 0.038 in lands closer to 0.025 on screen.
+            LUTParameters(
+                contrast: 0.34,
+                contrastPivot: 0.44,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.985, blue: 0.955),
+                channelGamma: RGBAdjustment(red: 0.96, green: 1.0, blue: 1.04),
+                channelContrast: RGBAdjustment(red: 1.15, green: 1.0, blue: 0.75),
+                channelBlackLift: RGBAdjustment(red: 0, green: 0.010, blue: 0.038),
+                shadowAdjustment: -0.010,
+                highlightAdjustment: -0.020,
+                shadowTint: RGBAdjustment(red: -0.016, green: 0.004, blue: 0.018),
+                highlightTint: RGBAdjustment(red: 0.016, green: 0.008, blue: -0.020)
+            )
+        case .chrome:
+            // Transparency film: steep everywhere, with red and blue climbing
+            // hard while green is held back. That green suppression is what gives
+            // slide stock its magenta-leaning bite instead of just more contrast.
+            LUTParameters(
+                gamma: 1.02,
+                contrast: 0.36,
+                contrastPivot: 0.48,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.972, blue: 0.99),
+                channelContrast: RGBAdjustment(red: 1.10, green: 0.94, blue: 1.14),
+                shadowAdjustment: -0.022,
+                highlightAdjustment: -0.030,
+                shadowTint: RGBAdjustment(red: -0.006, green: -0.002, blue: 0.010),
+                highlightTint: RGBAdjustment(red: 0.004, green: -0.002, blue: -0.002)
+            )
+        case .threeStrip:
+            // Early three-strip color lived on red against cyan. Green is pulled
+            // down hard in both gain and contrast so the primaries fight, and the
+            // shadows go cyan while the mids and highlights stay red-forward.
+            LUTParameters(
+                gamma: 1.03,
+                contrast: 0.42,
+                contrastPivot: 0.47,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.955, blue: 0.975),
+                channelContrast: RGBAdjustment(red: 1.18, green: 0.92, blue: 1.12),
+                shadowAdjustment: -0.025,
+                highlightAdjustment: -0.022,
+                shadowTint: RGBAdjustment(red: -0.004, green: -0.006, blue: 0.012),
+                midtoneTint: RGBAdjustment(red: 0.012, green: -0.006, blue: -0.004),
+                highlightTint: RGBAdjustment(red: 0.012, green: 0, blue: -0.010)
+            )
+        case .moonlight:
+            // Day-for-night: dim and cool, but the toe opens so the picture never
+            // disappears into the panel's black floor.
+            LUTParameters(
+                gamma: 0.96,
+                contrast: 0.20,
+                contrastPivot: 0.44,
+                outputLevel: 0.78,
+                channelGains: RGBAdjustment(red: 0.90, green: 0.95, blue: 1.0),
+                channelContrast: RGBAdjustment(red: 1.0, green: 1.0, blue: 0.95),
+                blackLift: 0.004,
+                shadowAdjustment: 0.020,
+                highlightAdjustment: -0.030,
+                shadowTint: RGBAdjustment(red: -0.014, green: -0.004, blue: 0.016),
+                highlightTint: RGBAdjustment(red: -0.008, green: 0, blue: 0.010)
+            )
+        case .ember:
+            // Much further than Night Shift goes: blue down to 80%, output down to
+            // 82%, and a warm midtone push so text stays legible rather than muddy.
+            LUTParameters(
+                gamma: 0.99,
+                contrast: 0.10,
+                contrastPivot: 0.52,
+                outputLevel: 0.82,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.93, blue: 0.80),
+                blackLift: 0.006,
+                shadowAdjustment: 0.014,
+                highlightAdjustment: -0.030,
+                midtoneTint: RGBAdjustment(red: 0.010, green: 0.002, blue: -0.012)
+            )
+        case .vintageReel:
+            // Sun-bleached print: blacks lifted warmest in red, and contrast
+            // almost gone so the lifted toe is what carries the look.
+            LUTParameters(
+                gamma: 0.97,
+                contrast: 0.06,
+                contrastPivot: 0.55,
+                outputLevel: 0.96,
+                channelGains: RGBAdjustment(red: 1.0, green: 0.965, blue: 0.90),
+                blackLift: 0.014,
+                channelBlackLift: RGBAdjustment(red: 0.010, green: 0.006, blue: 0.004),
+                shadowAdjustment: 0.016,
+                highlightAdjustment: -0.045,
+                midtoneTint: RGBAdjustment(red: 0.010, green: 0.004, blue: -0.008),
+                highlightTint: RGBAdjustment(red: 0.012, green: 0.004, blue: -0.012)
+            )
+        case .nordic:
+            // Overcast daylight: cool but never cyan, with a high pivot and a
+            // small toe lift so the image stays soft instead of clinical.
+            LUTParameters(
+                gamma: 0.995,
+                contrast: 0.16,
+                contrastPivot: 0.52,
+                channelGains: RGBAdjustment(red: 0.965, green: 0.985, blue: 1.0),
+                channelContrast: RGBAdjustment(red: 1.0, green: 1.0, blue: 0.96),
+                blackLift: 0.006,
+                shadowAdjustment: 0.010,
+                highlightAdjustment: -0.030,
+                shadowTint: RGBAdjustment(red: -0.008, green: -0.002, blue: 0.010),
+                highlightTint: RGBAdjustment(red: -0.006, green: 0.002, blue: 0.006)
+            )
+
+        // MARK: Video correction
         case .lowLightLift:
             // Lift the toe for an IPS panel without washing its native black floor into grey.
             LUTParameters(
@@ -170,6 +377,8 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 shadowAdjustment: 0.024,
                 highlightAdjustment: -0.02
             )
+
+        // MARK: Cinema
         case .cinemaNeutral:
             // Clean projection curve — density and roll-off, no white-balance shift.
             LUTParameters(
@@ -264,6 +473,8 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 shadowTint: RGBAdjustment(red: 0.004, green: 0.001, blue: -0.004),
                 highlightTint: RGBAdjustment(red: 0.006, green: 0.002, blue: -0.005)
             )
+
+        // MARK: Black & white
         case .mono:
             LUTParameters(
                 gamma: 1.02,
@@ -328,14 +539,26 @@ public struct RGBAdjustment: Equatable, Sendable {
 }
 
 public struct LUTParameters: Equatable, Sendable {
+    /// Applied to every channel before `channelGamma` scales it per channel.
     public let gamma: Float
+    /// Strength of the S-curve, blended toward the shape held at `contrastPivot`.
     public let contrast: Float
+    /// The tone the S-curve holds fixed. 0.5 is a symmetric curve.
+    public let contrastPivot: Float
     public let outputLevel: Float
     public let channelGains: RGBAdjustment
+    /// Per-channel multiplier on `gamma`. Diverging channel curves are what
+    /// create apparent saturation in a 1D per-channel table.
+    public let channelGamma: RGBAdjustment
+    /// Per-channel multiplier on `contrast`.
+    public let channelContrast: RGBAdjustment
     public let blackLift: Float
+    /// Added to `blackLift` per channel — the basis of faded-stock toes.
+    public let channelBlackLift: RGBAdjustment
     public let shadowAdjustment: Float
     public let highlightAdjustment: Float
     public let shadowTint: RGBAdjustment
+    public let midtoneTint: RGBAdjustment
     public let highlightTint: RGBAdjustment
 
     public static let identity = LUTParameters()
@@ -343,22 +566,32 @@ public struct LUTParameters: Equatable, Sendable {
     public init(
         gamma: Float = 1,
         contrast: Float = 0,
+        contrastPivot: Float = 0.5,
         outputLevel: Float = 1,
         channelGains: RGBAdjustment = .one,
+        channelGamma: RGBAdjustment = .one,
+        channelContrast: RGBAdjustment = .one,
         blackLift: Float = 0,
+        channelBlackLift: RGBAdjustment = .zero,
         shadowAdjustment: Float = 0,
         highlightAdjustment: Float = 0,
         shadowTint: RGBAdjustment = .zero,
+        midtoneTint: RGBAdjustment = .zero,
         highlightTint: RGBAdjustment = .zero
     ) {
         self.gamma = gamma
         self.contrast = contrast
+        self.contrastPivot = contrastPivot
         self.outputLevel = outputLevel
         self.channelGains = channelGains
+        self.channelGamma = channelGamma
+        self.channelContrast = channelContrast
         self.blackLift = blackLift
+        self.channelBlackLift = channelBlackLift
         self.shadowAdjustment = shadowAdjustment
         self.highlightAdjustment = highlightAdjustment
         self.shadowTint = shadowTint
+        self.midtoneTint = midtoneTint
         self.highlightTint = highlightTint
     }
 }

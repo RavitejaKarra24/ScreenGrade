@@ -110,16 +110,24 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private func refreshStatusItem() {
         guard let button = statusItem.button else { return }
 
-        let symbolName = session.isGrading ? "camera.filters" : "camera.filters"
-        let image = NSImage(
-            systemSymbolName: symbolName,
-            accessibilityDescription: "ScreenGrade"
-        )
-        image?.isTemplate = true
-        button.image = image
+        let grading = session.isGrading
+        let description = grading
+            ? "ScreenGrade, \(session.activePreset.displayName)"
+            : "ScreenGrade, Neutral"
+
+        // `camera.filters` has no filled counterpart, so an active grade is shown
+        // by tinting the icon with the look's accent. A template image would be
+        // recolored by the menu bar, so tinting has to opt out of template mode.
+        let image = NSImage(systemSymbolName: "camera.filters", accessibilityDescription: description)
+        if grading, let tinted = image?.tinted(with: PresetVisuals.accent(for: session.activePreset)) {
+            button.image = tinted
+        } else {
+            image?.isTemplate = true
+            button.image = image
+        }
 
         button.title = ""
-        button.toolTip = session.isGrading
+        button.toolTip = grading
             ? "ScreenGrade — \(session.activePreset.displayName)"
             : "ScreenGrade — Neutral"
     }
@@ -138,6 +146,23 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     func popoverShouldClose(_ popover: NSPopover) -> Bool {
         true
+    }
+}
+
+private extension NSImage {
+    /// Fill the symbol's opaque pixels with `color`, keeping its alpha mask.
+    func tinted(with color: Color) -> NSImage {
+        let tint = NSColor(color)
+        let tintedImage = NSImage(size: size, flipped: false) { bounds in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            self.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
+            context.setBlendMode(.sourceIn)
+            context.setFillColor(tint.cgColor)
+            context.fill(bounds)
+            return true
+        }
+        tintedImage.isTemplate = false
+        return tintedImage
     }
 }
 

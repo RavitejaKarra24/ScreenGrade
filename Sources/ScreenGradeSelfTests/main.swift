@@ -40,8 +40,10 @@ let tests: [(String, () throws -> Void)] = [
             }
         }
     }),
-    ("Color grades respect the MacBook Air's calibrated white point", {
-        for preset in ColorPreset.allCases where !preset.forcesGrayscale {
+    ("Accuracy-first looks respect the MacBook Air's calibrated white point", {
+        // Essentials and Video Correction exist to stay truthful to the panel.
+        // Signature and Cinema looks are allowed to have a point of view.
+        for preset in ColorPreset.allCases where preset.category.isRestrained {
             let gains = preset.parameters.channelGains
             for gain in [gains.red, gains.green, gains.blue] {
                 try expect(
@@ -53,6 +55,33 @@ let tests: [(String, () throws -> Void)] = [
                 preset.parameters.blackLift <= 0.012,
                 "\(preset) lifts the IPS black floor too far"
             )
+        }
+    }),
+    ("Every look stays inside a usable range", {
+        for preset in ColorPreset.allCases {
+            let parameters = preset.parameters
+            let gains = parameters.channelGains
+            for gain in [gains.red, gains.green, gains.blue] {
+                try expect(
+                    (0.78...1).contains(gain),
+                    "\(preset) pushes a channel gain outside the usable range"
+                )
+            }
+            try expect(
+                (0.4...0.6).contains(parameters.contrastPivot),
+                "\(preset) uses an extreme contrast pivot"
+            )
+            for channel in LUTChannel.allCases {
+                let curve = parameters.curve(for: channel)
+                try expect(
+                    curve.blackLift <= 0.04,
+                    "\(preset) lifts the \(channel) black floor too far"
+                )
+                try expect(
+                    curve.contrast < 1,
+                    "\(preset) would flatten the \(channel) curve at the extremes"
+                )
+            }
         }
     }),
     ("Dim levels lower peak output", {
@@ -249,6 +278,237 @@ let tests: [(String, () throws -> Void)] = [
         provider.applyError = .applyFailed(1)
         controller.shutdown()
         try expect(provider.colorSyncRestoreCount == 1, "ColorSync fallback was not invoked")
+    }),
+
+    // MARK: - Curve engine
+
+    ("A 0.5 contrast pivot matches the plain smoothstep", {
+        let baseline = try identityTable()
+        let explicit = try LUTGenerator.makeTable(
+            from: baseline,
+            parameters: LUTParameters(contrast: 0.35, contrastPivot: 0.5)
+        )
+        let implied = try LUTGenerator.makeTable(
+            from: baseline,
+            parameters: LUTParameters(contrast: 0.35)
+        )
+        try expect(explicit == implied, "The default pivot changed the legacy curve shape")
+    }),
+    ("The contrast pivot holds its own tone fixed", {
+        let baseline = try identityTable()
+        for pivot in [Float(0.42), 0.5, 0.58] {
+            let table = try LUTGenerator.makeTable(
+                from: baseline,
+                parameters: LUTParameters(contrast: 0.45, contrastPivot: pivot)
+            )
+            let index = Int((pivot * 1_023).rounded())
+            try expect(
+                abs(table.red[index] - pivot) < 0.002,
+                "Pivot \(pivot) did not hold its own tone"
+            )
+        }
+    }),
+    ("Raising the contrast pivot adds density", {
+        let baseline = try identityTable()
+        let airy = try LUTGenerator.makeTable(
+            from: baseline,
+            parameters: LUTParameters(contrast: 0.4, contrastPivot: 0.42)
+        )
+        let dense = try LUTGenerator.makeTable(
+            from: baseline,
+            parameters: LUTParameters(contrast: 0.4, contrastPivot: 0.58)
+        )
+        try expect(dense.red[256] < airy.red[256], "A higher pivot should deepen shadows")
+        try expect(dense.red[896] < airy.red[896], "A higher pivot should hold back highlights")
+    }),
+    ("Per-channel contrast diverges the channel curves", {
+        let table = try LUTGenerator.makeTable(
+            from: identityTable(),
+            parameters: LUTParameters(
+                contrast: 0.4,
+                channelContrast: RGBAdjustment(red: 1, green: 1, blue: 0.5)
+            )
+        )
+        try expect(table.red[256] < table.blue[256], "The steeper channel should crush shadows harder")
+        try expect(table.red[896] > table.blue[896], "The steeper channel should lift highlights harder")
+    }),
+    ("Per-channel black lift colors the toe without moving the white point", {
+        let table = try LUTGenerator.makeTable(
+            from: identityTable(),
+            parameters: LUTParameters(
+                channelBlackLift: RGBAdjustment(red: 0, green: 0, blue: 0.03)
+            )
+        )
+        try expect(table.blue[0] > table.red[0] + 0.02, "The lifted channel did not raise the toe")
+        try expect(
+            abs(table.blue.last! - table.red.last!) < 0.001,
+            "Channel black lift leaked into the white point"
+        )
+    }),
+    ("Midtone tint moves the mids and leaves the endpoints alone", {
+        let table = try LUTGenerator.makeTable(
+            from: identityTable(),
+            parameters: LUTParameters(
+                midtoneTint: RGBAdjustment(red: 0.03, green: 0, blue: -0.03)
+            )
+        )
+        try expect(table.red[512] > table.blue[512] + 0.02, "Midtone tint did not warm the mids")
+        try expect(abs(table.red[0] - table.blue[0]) < 0.005, "Midtone tint leaked into black")
+        try expect(
+            abs(table.red.last! - table.blue.last!) < 0.005,
+            "Midtone tint leaked into the white point"
+        )
+    }),
+    ("The curve engine stays monotonic across the parameter space", {
+        let baseline = try identityTable()
+        for gamma in [Float(0.85), 1.0, 1.15] {
+            for contrast in [Float(0), 0.3, 0.6] {
+                for pivot in [Float(0.4), 0.5, 0.6] {
+                    for adjustment in [Float(-0.05), 0, 0.05] {
+                        let table = try LUTGenerator.makeTable(
+                            from: baseline,
+                            parameters: LUTParameters(
+                                gamma: gamma,
+                                contrast: contrast,
+                                contrastPivot: pivot,
+                                blackLift: 0.02,
+                                shadowAdjustment: adjustment,
+                                highlightAdjustment: -adjustment,
+                                midtoneTint: RGBAdjustment(
+                                    red: adjustment,
+                                    green: 0,
+                                    blue: -adjustment
+                                )
+                            )
+                        )
+                        for channel in [table.red, table.green, table.blue] {
+                            try expect(
+                                zip(channel, channel.dropFirst()).allSatisfy { $0 <= $1 },
+                                """
+                                gamma \(gamma) contrast \(contrast) pivot \(pivot) \
+                                adjustment \(adjustment) produced a non-monotonic curve
+                                """
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }),
+
+    // MARK: - Signature looks
+
+    ("Signature looks commit to a point of view", {
+        let baseline = try identityTable()
+        for preset in ColorPreset.allCases where preset.category == .signature {
+            let table = try LUTGenerator.makeTable(from: baseline, preset: preset)
+            var worst: Float = 0
+            for index in stride(from: 0, to: 1_024, by: 16) {
+                for channel in [table.red, table.green, table.blue] {
+                    worst = max(worst, abs(channel[index] - baseline.red[index]))
+                }
+            }
+            try expect(worst > 0.03, "\(preset) is too timid to earn a place in Signature")
+        }
+    }),
+    ("Blockbuster puts teal in the shadows and warmth in the highlights", {
+        let table = try LUTGenerator.makeTable(from: identityTable(), preset: .blockbuster)
+        try expect(table.blue[128] > table.red[128], "Blockbuster shadows should read cool")
+        try expect(table.red[896] > table.blue[896], "Blockbuster highlights should read warm")
+    }),
+    ("Bleach Bypass is steeper than Cinema Neutral and stays near-neutral", {
+        let baseline = try identityTable()
+        let bleach = try LUTGenerator.makeTable(from: baseline, preset: .bleachBypass)
+        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
+        let bleachRange = bleach.red[768] - bleach.red[256]
+        let cinemaRange = cinema.red[768] - cinema.red[256]
+        try expect(bleachRange > cinemaRange, "Bleach Bypass should separate tones harder")
+        try expect(
+            abs(bleach.red[512] - bleach.blue[512]) < 0.02,
+            "Bleach Bypass should read desaturated, not tinted"
+        )
+    }),
+    ("Faded Film never lets the blue toe reach black", {
+        let baseline = try identityTable()
+        let table = try LUTGenerator.makeTable(from: baseline, preset: .fadedFilm)
+        try expect(table.blue[0] > 0.02, "Faded Film should hold the blue toe off the floor")
+        try expect(table.blue[0] > table.red[0], "Faded Film shadows should read blue, not warm")
+        try expect(table.red.last! > table.blue.last!, "Faded Film highlights should read cream")
+    }),
+    ("Cross Process lifts and flattens the blue channel", {
+        let table = try LUTGenerator.makeTable(from: identityTable(), preset: .crossProcess)
+        try expect(table.blue[0] > table.red[0] + 0.005, "Cross Process needs a cyan toe")
+        try expect(table.red[896] > table.blue[896], "Cross Process highlights should go acid warm")
+    }),
+    ("Moonlight is dim and cool without crushing the picture", {
+        let baseline = try identityTable()
+        let table = try LUTGenerator.makeTable(from: baseline, preset: .moonlight)
+        try expect(table.red.last! < 0.75, "Moonlight should lower peak output")
+        try expect(table.blue.last! > table.red.last!, "Moonlight should cool the white point")
+        try expect(table.blue[128] > baseline.blue[128] * 0.8, "Moonlight should keep shadow detail")
+    }),
+    ("Ember goes far past Night Shift", {
+        let table = try LUTGenerator.makeTable(from: identityTable(), preset: .ember)
+        try expect(
+            table.red.last! > table.blue.last! + 0.1,
+            "Ember should cut blue hard against red"
+        )
+        try expect(table.red.last! < 0.9, "Ember should also lower overall output")
+    }),
+    ("Nordic cools the white point while Vintage Reel warms it", {
+        let baseline = try identityTable()
+        let nordic = try LUTGenerator.makeTable(from: baseline, preset: .nordic)
+        let vintage = try LUTGenerator.makeTable(from: baseline, preset: .vintageReel)
+        try expect(nordic.blue.last! > nordic.red.last!, "Nordic should cool the white point")
+        try expect(vintage.red.last! > vintage.blue.last!, "Vintage Reel should warm the white point")
+        try expect(vintage.red[0] > 0.01, "Vintage Reel should lift the black point")
+    }),
+    ("Startup clears grayscale left behind by an interrupted run", {
+        let provider = MockDisplayGammaProvider()
+        _ = try DisplayColorController(provider: provider)
+        try expect(provider.recoveryCount == 1, "Startup did not attempt grayscale recovery")
+    }),
+    ("A screen change on the same display re-asserts the active grade", {
+        let provider = MockDisplayGammaProvider()
+        let controller = try DisplayColorController(provider: provider)
+        try controller.apply(.blockbuster)
+        let writesAfterApply = provider.applications.count
+
+        // Sleep/wake fires this notification without changing the display ID,
+        // and can reset the transfer table underneath us.
+        try controller.handleMainDisplayChange()
+
+        try expect(
+            provider.applications.count == writesAfterApply + 1,
+            "The grade was not re-asserted after a same-display screen change"
+        )
+        try expect(
+            provider.applications.last?.displayID == 1,
+            "The grade was re-asserted to the wrong display"
+        )
+        try expect(controller.activePreset == .blockbuster, "The active preset changed unexpectedly")
+    }),
+    ("A screen change while Neutral does not touch the display", {
+        let provider = MockDisplayGammaProvider()
+        let controller = try DisplayColorController(provider: provider)
+        let writesBefore = provider.applications.count
+        try controller.handleMainDisplayChange()
+        try expect(
+            provider.applications.count == writesBefore,
+            "Neutral should leave the display alone on a screen change"
+        )
+    }),
+    ("Chrome and Three-Strip separate primaries harder than Cinema Neutral", {
+        let baseline = try identityTable()
+        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
+        let cinemaRange = cinema.red[768] - cinema.red[256]
+        for preset in [ColorPreset.chrome, .threeStrip] {
+            let table = try LUTGenerator.makeTable(from: baseline, preset: preset)
+            try expect(
+                table.red[768] - table.red[256] > cinemaRange,
+                "\(preset) should carry more tonal separation than Cinema Neutral"
+            )
+        }
     })
 ]
 
@@ -280,6 +540,7 @@ private final class MockDisplayGammaProvider: DisplayGammaProviding {
     var applications: [Application] = []
     var applyError: DisplayColorError?
     var colorSyncRestoreCount = 0
+    var recoveryCount = 0
     var grayscaleEnabled = false
     var grayscaleTint: GrayscaleTint = .neutral
     let tables: [CGDirectDisplayID: DisplayGammaTable]
@@ -319,5 +580,9 @@ private final class MockDisplayGammaProvider: DisplayGammaProviding {
 
     func isGrayscaleEnabled() -> Bool {
         grayscaleEnabled
+    }
+
+    func recoverInterruptedGrayscale() {
+        recoveryCount += 1
     }
 }
