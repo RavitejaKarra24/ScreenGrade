@@ -6,7 +6,12 @@ enum PresetVisuals {
         switch preset {
         case .neutral: "circle"
         case .naturalPunch: "sun.max.fill"
+        case .crisp: "target"
+        case .deepContrast: "rhombus.fill"
         case .openAir: "wind"
+        case .softClarity: "cloud.sun.fill"
+        case .brightRoom: "sunrise.fill"
+        case .evening: "sunset.fill"
         case .dim: "moon.fill"
         case .deepDim: "moon.zzz.fill"
         case .blockbuster: "popcorn.fill"
@@ -81,7 +86,12 @@ enum PresetVisuals {
         switch preset {
         case .neutral: Color(white: 0.72)
         case .naturalPunch: Color(red: 0.95, green: 0.78, blue: 0.42)
+        case .crisp: Color(white: 0.85)
+        case .deepContrast: Color(white: 0.45)
         case .openAir: Color(red: 0.68, green: 0.82, blue: 0.80)
+        case .softClarity: Color(red: 0.82, green: 0.80, blue: 0.74)
+        case .brightRoom: Color(red: 1.0, green: 0.88, blue: 0.45)
+        case .evening: Color(red: 0.62, green: 0.58, blue: 0.80)
         case .dim, .deepDim: Color(red: 0.55, green: 0.58, blue: 0.72)
         case .blockbuster: Color(red: 0.98, green: 0.62, blue: 0.28)
         case .bleachBypass: Color(red: 0.80, green: 0.84, blue: 0.88)
@@ -126,6 +136,7 @@ extension ColorPreset {
 
     var outputBadge: String? {
         switch self {
+        case .evening: "78%"
         case .dim: "80%"
         case .deepDim: "60%"
         case .ember: "82%"

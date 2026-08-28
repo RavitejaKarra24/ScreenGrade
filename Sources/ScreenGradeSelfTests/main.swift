@@ -119,6 +119,42 @@ let tests: [(String, () throws -> Void)] = [
         try expect(result.red[256] < baseline.red[256], "Natural Punch did not darken shadows")
         try expect(result.red[767] > baseline.red[767], "Natural Punch did not lift highlights")
     }),
+    ("Crisp sits between Natural Punch and Washed-Out Fix", {
+        let baseline = try identityTable()
+        let crisp = try LUTGenerator.makeTable(from: baseline, preset: .crisp)
+        let punch = try LUTGenerator.makeTable(from: baseline, preset: .naturalPunch)
+        let fix = try LUTGenerator.makeTable(from: baseline, preset: .washedOutFix)
+        // Shadow density should land strictly between its two neighbors.
+        try expect(crisp.red[256] < punch.red[256], "Crisp has less shadow density than Natural Punch")
+        try expect(crisp.red[256] > fix.red[256], "Crisp has more shadow density than Washed-Out Fix")
+    }),
+    ("Deep Contrast adds more density than Washed-Out Fix without a cast", {
+        let baseline = try identityTable()
+        let deep = try LUTGenerator.makeTable(from: baseline, preset: .deepContrast)
+        let fix = try LUTGenerator.makeTable(from: baseline, preset: .washedOutFix)
+        try expect(deep.red[256] < fix.red[256], "Deep Contrast should be denser than Washed-Out Fix in shadows")
+        // A restrained look must keep the three channels together at the white point.
+        try expect(abs(deep.red.last! - deep.green.last!) < 0.001, "Deep Contrast shifted the white point")
+        try expect(abs(deep.green.last! - deep.blue.last!) < 0.001, "Deep Contrast shifted the white point")
+    }),
+    ("Soft Clarity opens the toe while keeping some contrast", {
+        let baseline = try identityTable()
+        let soft = try LUTGenerator.makeTable(from: baseline, preset: .softClarity)
+        try expect(soft.red[128] > baseline.red[128], "Soft Clarity did not open the near blacks")
+        try expect(soft.red[896] > baseline.red[896] - 0.02, "Soft Clarity lost too much highlight energy")
+    }),
+    ("Bright Room lifts midtones and keeps highlights protected", {
+        let baseline = try identityTable()
+        let bright = try LUTGenerator.makeTable(from: baseline, preset: .brightRoom)
+        try expect(bright.red[512] > baseline.red[512], "Bright Room did not open the midtones")
+        try expect(bright.red[896] < 0.97, "Bright Room pushed highlights toward clipping")
+    }),
+    ("Evening lowers output to 78% but retains contrast", {
+        let baseline = try identityTable()
+        let evening = try LUTGenerator.makeTable(from: baseline, preset: .evening)
+        try expect(abs(evening.red.last! - 0.78) < 0.0001, "Evening peak output was incorrect")
+        try expect(evening.red[256] < baseline.red[256] * 0.78 + 0.02, "Evening lost its shadow contrast when dimming")
+    }),
     ("Open Air opens midtones without becoming a flat curve", {
         let baseline = try identityTable()
         let result = try LUTGenerator.makeTable(from: baseline, preset: .openAir)

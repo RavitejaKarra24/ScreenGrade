@@ -11,10 +11,9 @@ public enum GrayscaleTint: Equatable, Sendable {
 /// System-wide grayscale for mono presets.
 ///
 /// `CGDisplayForceToGray` is a no-op on modern macOS (flag flips, picture
-/// does not). This uses:
-/// 1. Accessibility Color Filters (MediaAccessibility) when available
-/// 2. A fullscreen `CABackdropLayer` + `CAFilter` overlay (same mechanism
-///    system blur / accessibility visuals use)
+/// does not). This uses Accessibility Color Filters (MediaAccessibility) when
+/// available, with a fullscreen `CABackdropLayer` + `CAFilter` overlay only as
+/// a fallback.
 @MainActor
 enum DisplayGrayscale {
     private static var enabled = false
@@ -32,7 +31,14 @@ enum DisplayGrayscale {
             if !wasEnabled {
                 accessibilitySnapshot = AccessibilityColorFilter.enableGrayscale()
             }
-            OverlayController.shared.show(tint: tint)
+
+            if accessibilitySnapshot == nil {
+                OverlayController.shared.show(tint: tint)
+            } else {
+                // The system filter preserves native display resolution. Do not
+                // stack a sampled backdrop over it, which softens text and edges.
+                OverlayController.shared.hide()
+            }
         } else if wasEnabled {
             OverlayController.shared.hide()
             AccessibilityColorFilter.restore(accessibilitySnapshot)
@@ -306,7 +312,10 @@ private final class OverlayController {
             ]
             window.setFrame(screen.frame, display: true)
 
-            let view = BackdropFilterView(frame: CGRect(origin: .zero, size: screen.frame.size))
+            let view = BackdropFilterView(
+                frame: CGRect(origin: .zero, size: screen.frame.size),
+                samplingScale: screen.backingScaleFactor
+            )
             view.autoresizingMask = [.width, .height]
             window.contentView = view
             window.orderFrontRegardless()
@@ -324,9 +333,11 @@ private final class OverlayController {
 
 @MainActor
 private final class BackdropFilterView: NSView {
+    private let samplingScale: CGFloat
     private var backdropLayer: CALayer?
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect, samplingScale: CGFloat) {
+        self.samplingScale = samplingScale
         super.init(frame: frameRect)
         wantsLayer = true
         setupBackdrop()
@@ -355,10 +366,12 @@ private final class BackdropFilterView: NSView {
         if backdrop.responds(to: NSSelectorFromString("setWindowServerAware:")) {
             backdrop.setValue(true, forKey: "windowServerAware")
         }
-        // Slightly lower sampling scale keeps the filter cheap while fullscreen.
+        // A reduced backdrop scale is visibly soft on text. The fallback must
+        // sample at the screen's native scale to keep every pixel sharp.
         if backdrop.responds(to: NSSelectorFromString("setScale:")) {
-            backdrop.setValue(0.5, forKey: "scale")
+            backdrop.setValue(samplingScale, forKey: "scale")
         }
+        backdrop.contentsScale = samplingScale
         layer?.addSublayer(backdrop)
         backdropLayer = backdrop
     }

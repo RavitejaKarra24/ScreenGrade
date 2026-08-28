@@ -137,9 +137,9 @@ Mono looks temporarily change the system-wide Accessibility color filter (a `com
 
 ### Presets
 
-The panel groups 32 presets by purpose:
+The panel groups 37 presets by purpose:
 
-- **Essentials:** Neutral, Natural Punch, Open Air, Dim, and Deep Dim
+- **Essentials:** Neutral, Natural Punch, Crisp, Deep Contrast, Open Air, Soft Clarity, Bright Room, Evening, Dim, and Deep Dim
 - **Signature:** Blockbuster, Bleach Bypass, Faded Film, Cross Process, Chrome, Three-Strip, Moonlight, Ember, Vintage Reel, and Nordic
 - **Cinema:** Cinema Neutral, Warm Print, Cool Print, Matte, Dense Print, Golden Hour, Blue Hour, Velvet Night, and Sunwash
 - **Video Correction:** Low-Light Lift, Washed-Out Fix, and Shadow Detail

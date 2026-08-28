@@ -27,7 +27,12 @@ public enum PresetCategory: String, CaseIterable, Sendable {
 public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
     case neutral
     case naturalPunch
+    case crisp
+    case deepContrast
     case openAir
+    case softClarity
+    case brightRoom
+    case evening
     case dim
     case deepDim
 
@@ -64,7 +69,8 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
 
     public var category: PresetCategory {
         switch self {
-        case .neutral, .naturalPunch, .openAir, .dim, .deepDim:
+        case .neutral, .naturalPunch, .crisp, .deepContrast, .openAir,
+             .softClarity, .brightRoom, .evening, .dim, .deepDim:
             .essentials
         case .blockbuster, .bleachBypass, .fadedFilm, .crossProcess, .chrome,
              .threeStrip, .moonlight, .ember, .vintageReel, .nordic:
@@ -96,7 +102,12 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .neutral: "Neutral"
         case .naturalPunch: "Natural Punch"
+        case .crisp: "Crisp"
+        case .deepContrast: "Deep Contrast"
         case .openAir: "Open Air"
+        case .softClarity: "Soft Clarity"
+        case .brightRoom: "Bright Room"
+        case .evening: "Evening — 78%"
         case .dim: "Dim — 80%"
         case .deepDim: "Deep Dim — 60%"
         case .blockbuster: "Blockbuster"
@@ -133,7 +144,12 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .neutral: "Restore the display’s original calibration"
         case .naturalPunch: "A restrained contrast boost for everyday video"
+        case .crisp: "The everyday sweet spot between Natural Punch and Washed-Out Fix"
+        case .deepContrast: "Maximum clean density for flat sources — still no cast"
         case .openAir: "Open midtones and gentle highlight roll-off — never flat"
+        case .softClarity: "A gentle midtone lift with mild contrast for relaxed viewing"
+        case .brightRoom: "Fight daylight glare with open mids and firm contrast"
+        case .evening: "Night-time contrast that keeps its punch at lower output"
         case .dim: "Moderately lower the entire display output"
         case .deepDim: "Strong dimming for a dark room"
         case .blockbuster: "Teal shadows against warm skin — the modern trailer look"
@@ -178,6 +194,27 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         // avoid pretending its LCD black floor is OLED.
         case .naturalPunch:
             LUTParameters(contrast: 0.14)
+        case .crisp:
+            // Halfway between Natural Punch and Washed-Out Fix: enough density for
+            // text to feel anchored and video to feel dimensional, without the
+            // commitment of either neighbor.
+            LUTParameters(
+                gamma: 1.02,
+                contrast: 0.22,
+                shadowAdjustment: -0.008,
+                highlightAdjustment: -0.022
+            )
+        case .deepContrast:
+            // A step past Washed-Out Fix for genuinely flat sources. The pivot sits
+            // just below center so the added density lands in the shadows, and the
+            // shoulder rolls off so highlights never clip on the bright IPS panel.
+            LUTParameters(
+                gamma: 1.05,
+                contrast: 0.44,
+                contrastPivot: 0.49,
+                shadowAdjustment: -0.01,
+                highlightAdjustment: -0.025
+            )
         case .openAir:
             // Brighter mids and a calm shoulder, while retaining enough contrast to feel dimensional.
             LUTParameters(
@@ -185,6 +222,36 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 contrast: 0.08,
                 shadowAdjustment: 0.018,
                 highlightAdjustment: -0.035
+            )
+        case .softClarity:
+            // For long sessions: the toe opens so dark UI recedes less harshly,
+            // while a mild S keeps the image from reading as merely dimmed.
+            LUTParameters(
+                gamma: 0.97,
+                contrast: 0.10,
+                shadowAdjustment: 0.018,
+                highlightAdjustment: -0.03
+            )
+        case .brightRoom:
+            // Daylight washes an LCD out from both ends: glare flattens blacks and
+            // the panel's own reflection lifts them further. Opening the mids and
+            // adding firm contrast restores separation without straining whites.
+            LUTParameters(
+                gamma: 0.94,
+                contrast: 0.20,
+                shadowAdjustment: 0.028,
+                highlightAdjustment: -0.015
+            )
+        case .evening:
+            // What Dim should feel like at night: output lowered to a comfortable
+            // level first, then gamma and contrast restored so the grade keeps the
+            // punch of Natural Punch instead of going soft the way dimming alone does.
+            LUTParameters(
+                gamma: 1.04,
+                contrast: 0.24,
+                outputLevel: 0.78,
+                shadowAdjustment: -0.005,
+                highlightAdjustment: -0.02
             )
         case .dim:
             LUTParameters(gamma: 1.02, contrast: 0.03, outputLevel: 0.80)
