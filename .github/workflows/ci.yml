@@ -9,7 +9,9 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Run domain self-tests
+        with:
+          fetch-depth: 0
+      - name: Run domain and session self-tests
         run: swift run ScreenGradeSelfTests
       - name: Build with the Command Line Tools only (the documented no-Xcode path)
         run: |
@@ -18,9 +20,10 @@ jobs:
           else
             echo "::warning::Command Line Tools not installed on this runner; skipping"
           fi
-      - name: Build and validate the distributable app
+      - name: Build and validate universal distributable app and zip
         run: |
-          ./scripts/build-app.sh
+          ./scripts/package-zip.sh
           test -x "dist/ScreenGrade.app/Contents/MacOS/ScreenGrade"
           plutil -lint "dist/ScreenGrade.app/Contents/Info.plist"
           codesign --verify --deep --strict --verbose=2 "dist/ScreenGrade.app"
+          lipo -archs "dist/ScreenGrade.app/Contents/MacOS/ScreenGrade"

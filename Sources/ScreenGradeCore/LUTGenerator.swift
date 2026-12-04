@@ -57,8 +57,8 @@ public enum LUTGenerator {
         guard parameters.isUsable else {
             throw DisplayColorError.invalidParameters
         }
-        return try DisplayGammaTable(
-            red: transform(baseline.red, curve: parameters.curve(for: .red)),
+        return DisplayGammaTable(
+            uncheckedRed: transform(baseline.red, curve: parameters.curve(for: .red)),
             green: transform(baseline.green, curve: parameters.curve(for: .green)),
             blue: transform(baseline.blue, curve: parameters.curve(for: .blue))
         )
@@ -74,48 +74,57 @@ public enum LUTGenerator {
             throw DisplayColorError.invalidGammaTable
         }
         let t = min(max(amount, 0), 1)
+        let count = start.sampleCount
         func mix(_ a: [Float], _ b: [Float]) -> [Float] {
-            zip(a, b).map { $0 + ((($1) - $0) * t) }
+            var result = [Float](repeating: 0, count: count)
+            for index in 0..<count {
+                let value = a[index] + ((b[index] - a[index]) * t)
+                result[index] = clamp(value)
+            }
+            return result
         }
-        return try DisplayGammaTable(
-            red: mix(start.red, end.red),
+        return DisplayGammaTable(
+            uncheckedRed: mix(start.red, end.red),
             green: mix(start.green, end.green),
             blue: mix(start.blue, end.blue)
         )
     }
 
+    /// Transforms one channel in a single pass. Wherever the input baseline is
+    /// non-decreasing (`input[i] >= input[i - 1]`), the output is guaranteed
+    /// not to dip; descending pairs already present in a custom baseline are
+    /// not artificially flattened.
     private static func transform(_ values: [Float], curve: ChannelCurve) -> [Float] {
-        let shaped = values.map { value in
-            let bounded = clamp(value)
-            let lifted = curve.blackLift + ((1 - curve.blackLift) * bounded)
+        let count = values.count
+        var output = [Float](repeating: 0, count: count)
+        let scale = curve.outputLevel * curve.gain
+        let oneMinusLift = 1 - curve.blackLift
+
+        for index in 0..<count {
+            let inputValue = values[index]
+            let bounded = clamp(inputValue)
+            let lifted = curve.blackLift + (oneMinusLift * bounded)
             let gammaAdjusted = powf(clamp(lifted), curve.gamma)
             let shaped = pivotedSmoothstep(gammaAdjusted, pivot: curve.contrastPivot)
             let contrasted = gammaAdjusted + (curve.contrast * (shaped - gammaAdjusted))
 
-            let shadowWeight = 4 * contrasted * powf(1 - contrasted, 2)
-            let midtoneWeight = bumpPeak * 4 * contrasted * (1 - contrasted)
-            let highlightWeight = 4 * powf(contrasted, 2) * (1 - contrasted)
+            let oneMinus = 1 - contrasted
+            let shadowWeight = 4 * contrasted * oneMinus * oneMinus
+            let midtoneWeight = bumpPeak * 4 * contrasted * oneMinus
+            let highlightWeight = 4 * contrasted * contrasted * oneMinus
 
             let tonalValue = contrasted
                 + (curve.shadow * shadowWeight)
                 + (curve.midtone * midtoneWeight)
                 + (curve.highlight * highlightWeight)
 
-            return clamp(tonalValue * curve.outputLevel * curve.gain)
+            var out = clamp(tonalValue * scale)
+            if index > 0, inputValue >= values[index - 1], out < output[index - 1] {
+                out = output[index - 1]
+            }
+            output[index] = out
         }
-        return enforceMonotonic(shaped, followingInput: values)
-    }
-
-    /// Strong tonal bumps can make a curve dip. A dip shows up as banding or a
-    /// tone that goes darker as its input gets brighter, so wherever the input
-    /// rises the output is never allowed to fall.
-    private static func enforceMonotonic(_ output: [Float], followingInput input: [Float]) -> [Float] {
-        guard output.count > 1 else { return output }
-        var repaired = output
-        for index in 1..<repaired.count where input[index] >= input[index - 1] {
-            repaired[index] = max(repaired[index], repaired[index - 1])
-        }
-        return repaired
+        return output
     }
 
     /// A smoothstep that holds `pivot` fixed instead of always hinging at 0.5.
@@ -125,6 +134,7 @@ public enum LUTGenerator {
     /// gains print density; lowering it lifts more of the image and reads airier.
     /// Both halves meet with matching slope at the pivot and the result stays
     /// monotonic. At a pivot of 0.5 this reduces exactly to the plain smoothstep.
+    /// `LUTParameters.isUsable` enforces `pivot` in `0.05...0.95`.
     private static func pivotedSmoothstep(_ value: Float, pivot: Float) -> Float {
         let p = min(max(pivot, 0.05), 0.95)
 
@@ -192,9 +202,9 @@ extension LUTParameters {
             let curve = curve(for: channel)
             return (0.2...5).contains(curve.gamma)
                 && (0...1).contains(curve.contrast)
-                && (0...1).contains(curve.contrastPivot)
-                && (0...1).contains(curve.outputLevel)
-                && (0...1).contains(curve.gain)
+                && (0.05...0.95).contains(curve.contrastPivot)
+                && (0.1...1).contains(curve.outputLevel)
+                && (0.1...1).contains(curve.gain)
                 && (0..<0.5).contains(curve.blackLift)
                 && abs(curve.shadow) <= 0.25
                 && abs(curve.midtone) <= 0.25

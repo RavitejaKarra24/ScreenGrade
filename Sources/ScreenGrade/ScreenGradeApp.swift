@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import Foundation
 import ScreenGradeCore
 
 @main
@@ -11,7 +12,10 @@ enum ScreenGradeApp {
 
         application.setActivationPolicy(.accessory)
         application.delegate = delegate
-        application.run()
+        // NSApplication.delegate is weak; extend lifetime explicitly across run().
+        withExtendedLifetime(delegate) {
+            application.run()
+        }
     }
 }
 
@@ -26,9 +30,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Two copies would each treat the other's look as "the screen's own
-        // colours" and stack grades. The second copy asks the first to show its
-        // panel instead, then leaves without touching the display.
-        guard InstanceLock.acquire() else {
+        // colours" and stack grades. Distinguish "already running" from an
+        // infrastructure lock failure so we never silently run unlocked or
+        // silently exit on an unrelated filesystem error.
+        switch InstanceLock.acquire() {
+        case .acquired:
+            break
+        case .alreadyRunning:
             DistributedNotificationCenter.default().postNotificationName(
                 Self.showPanelNotification,
                 object: nil,
@@ -37,6 +45,29 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             )
             NSApp.terminate(nil)
             return
+        case let .failed(reason):
+            fputs("ScreenGrade: could not acquire single-instance lock (\(reason)); exiting safely.\n", stderr)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "ScreenGrade couldn’t start safely"
+            alert.informativeText = "ScreenGrade couldn’t create its single-instance lock file (\(reason)), so it exited without changing your display."
+            alert.addButton(withTitle: "Quit")
+            NSApp.activate()
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+
+        // Install signal handlers and reopen observer BEFORE touching the
+        // display or restoring a remembered look, so a signal or rapid second
+        // launch during startup is never missed.
+        installTerminationSignalHandlers()
+        showPanelObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.showPanelNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.statusBarController?.showPopover() }
         }
 
         // Never throws: recovering a stuck black & white filter happens first,
@@ -49,15 +80,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let firstLaunch = session.isFirstLaunch
         session.restoreRememberedLook()
-        installTerminationSignalHandlers()
-
-        showPanelObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Self.showPanelNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.statusBarController?.showPopover() }
-        }
 
         if firstLaunch {
             // The app has no window or Dock icon; show people where it lives.
@@ -68,7 +90,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        session?.shutdown()
+        cleanupAndShutdown()
     }
 
     /// Opening the app again from Finder, Spotlight, or Launchpad shows the panel,
@@ -77,6 +99,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         statusBarController?.showPopover()
         return false
+    }
+
+    private func cleanupAndShutdown() {
+        if let showPanelObserver {
+            DistributedNotificationCenter.default().removeObserver(showPanelObserver)
+            self.showPanelObserver = nil
+        }
+        for source in signalSources {
+            source.cancel()
+        }
+        signalSources.removeAll()
+        statusBarController?.invalidate()
+        session?.shutdown()
     }
 
     /// `pkill`, `kill`, logout scripts, and installers send SIGTERM, which AppKit
@@ -88,7 +123,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
-                    self?.session?.shutdown()
+                    self?.cleanupAndShutdown()
                 }
                 exit(0)
             }
@@ -101,26 +136,60 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 /// An advisory lock held for the life of the process. The kernel releases it
 /// when the process exits for any reason, so a crash never leaves it stuck.
 private enum InstanceLock {
+    enum Result {
+        case acquired
+        case alreadyRunning
+        case failed(String)
+    }
+
     nonisolated(unsafe) private static var descriptor: Int32 = -1
 
-    static func acquire() -> Bool {
-        let fileManager = FileManager.default
-        guard let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return true
-        }
-        let directory = support.appendingPathComponent("ScreenGrade", isDirectory: true)
-        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let path = directory.appendingPathComponent("instance.lock").path
+    static func acquire() -> Result {
+        let candidates = lockFileCandidates()
+        var lastError = "no writable lock directory"
 
-        let fd = open(path, O_CREAT | O_RDWR, 0o644)
-        guard fd >= 0 else {
-            return true // Can't lock: better to run than to refuse to start.
-        }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+        for url in candidates {
+            let directory = url.deletingLastPathComponent()
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            } catch {
+                lastError = error.localizedDescription
+                continue
+            }
+
+            let fd = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
+            if fd < 0 {
+                lastError = String(cString: strerror(errno))
+                continue
+            }
+
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+                descriptor = fd
+                return .acquired
+            }
+
+            let lockErrno = errno
             close(fd)
-            return false
+            if lockErrno == EWOULDBLOCK || lockErrno == EAGAIN {
+                return .alreadyRunning
+            }
+            lastError = String(cString: strerror(lockErrno))
         }
-        descriptor = fd
-        return true
+
+        return .failed(lastError)
+    }
+
+    private static func lockFileCandidates() -> [URL] {
+        var urls: [URL] = []
+        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            urls.append(
+                support
+                    .appendingPathComponent("ScreenGrade", isDirectory: true)
+                    .appendingPathComponent("instance.lock")
+            )
+        }
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        urls.append(tempDir.appendingPathComponent("local.ravitejakarra.ScreenGrade.\(getuid()).lock"))
+        return urls
     }
 }

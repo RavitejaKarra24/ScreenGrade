@@ -95,6 +95,28 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         category == .mono
     }
 
+    /// Resolves persisted preset identifiers, migrating looks retired in v1.1
+    /// to their closest surviving equivalent so saved preferences and
+    /// favourites keep working across upgrades.
+    public static func migrated(from rawValue: String) -> ColorPreset? {
+        if let direct = ColorPreset(rawValue: rawValue) {
+            return direct
+        }
+        switch rawValue {
+        case "openAir": return .softClarity
+        case "shadowDetail": return .naturalPunch
+        case "cinemaNeutral": return .crisp
+        case "goldenHour": return .warmPrint
+        default: return nil
+        }
+    }
+
+    /// Precomputed non-neutral presets grouped by category in display order.
+    public static let presetsByCategory: [(category: PresetCategory, presets: [ColorPreset])] =
+        PresetCategory.allCases.map { category in
+            (category, allCases.filter { $0.category == category && $0 != .neutral })
+        }
+
     public var displayName: String {
         switch self {
         case .neutral: "Off"

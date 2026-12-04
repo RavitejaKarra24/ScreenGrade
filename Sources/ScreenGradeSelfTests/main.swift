@@ -480,10 +480,11 @@ let tests: [(String, () throws -> Void)] = [
     }),
     ("No two looks are near-copies of each other", {
         let presets = ColorPreset.allCases.filter { $0 != .neutral }
+        let curves = Dictionary(uniqueKeysWithValues: try presets.map { ($0, try perceivedCurve($0)) })
         for (offset, first) in presets.enumerated() {
             for second in presets.dropFirst(offset + 1)
             where first.forcesGrayscale == second.forcesGrayscale {
-                let distance = perceivedDistance(try perceivedCurve(first), try perceivedCurve(second))
+                let distance = perceivedDistance(curves[first]!, curves[second]!)
                 try expect(
                     distance >= visibleDifference,
                     "\(first) and \(second) are only \(distance * 255)/255 apart"
@@ -532,7 +533,11 @@ let tests: [(String, () throws -> Void)] = [
             LUTParameters(gamma: -1),
             LUTParameters(gamma: .nan),
             LUTParameters(contrast: .infinity),
+            LUTParameters(contrastPivot: 0.01),
+            LUTParameters(contrastPivot: 0.99),
+            LUTParameters(outputLevel: 0),
             LUTParameters(outputLevel: 1.5),
+            LUTParameters(channelGains: RGBAdjustment(red: 0, green: 0, blue: 0)),
             LUTParameters(channelGains: RGBAdjustment(red: 2, green: 1, blue: 1)),
             LUTParameters(shadowAdjustment: 1)
         ] {
@@ -541,12 +546,15 @@ let tests: [(String, () throws -> Void)] = [
             }
         }
     }),
-    ("Tables with non-finite samples are rejected", {
+    ("Tables with non-finite or single-sample entries are rejected", {
         try expectThrows("A NaN sample was accepted") {
             _ = try DisplayGammaTable(red: [0, .nan], green: [0, 1], blue: [0, 1])
         }
         try expectThrows("An infinite sample was accepted") {
             _ = try DisplayGammaTable(red: [0, 1], green: [0, .infinity], blue: [0, 1])
+        }
+        try expectThrows("A 1-sample constant table was accepted") {
+            _ = try DisplayGammaTable(red: [0.5], green: [0.5], blue: [0.5])
         }
         let clamped = try DisplayGammaTable(red: [-0.2, 1.3], green: [0, 1], blue: [0, 1])
         try expect(clamped.red == [0, 1], "Out-of-range samples were not clamped")
@@ -841,10 +849,12 @@ let tests: [(String, () throws -> Void)] = [
         display.shown[2] = try identityTable()
         let controller = DisplayColorController(provider: display)
         try controller.select(.matte)
+        display.activeDisplays.remove(1)
         display.applyErrors[1] = .applyFailed(1001) // display 1 is gone
         display.mainID = 2
         try controller.switchToMainDisplay()
         try expect(controller.status == .applied, "Losing the old display broke the new one")
+        try expect(controller.lastHandoffWarning == nil, "Unplugged old display produced a spurious handoff warning")
     }),
 
     // MARK: - Black & white ownership
@@ -858,7 +868,7 @@ let tests: [(String, () throws -> Void)] = [
         try expect(owner.enable(), "Enable failed")
         try expect(preferences.state.isGrayscaleOn, "Grayscale is not on")
         try expect(store.saved != nil, "Nothing was recorded for crash recovery")
-        owner.restore()
+        try expect(owner.restore(), "Restore failed")
         try expect(preferences.state == ColorFilterState(enabled: true, type: 4, grayscaleIntensity: 0.3), "Not restored")
         try expect(store.saved == nil, "Recovery record left behind")
     }),
@@ -871,32 +881,48 @@ let tests: [(String, () throws -> Void)] = [
         _ = owner.enable()
         let personsChoice = ColorFilterState(enabled: true, type: 5, grayscaleIntensity: 1)
         preferences.state = personsChoice
-        owner.restore()
+        try expect(owner.restore(), "Restore should succeed when honoring user choice")
         try expect(preferences.state == personsChoice, "Restore overwrote a newer choice")
         try expect(store.saved == nil, "Recovery record left behind")
     }),
     ("A crash record is restored on next launch, unless already fixed", {
         let store = FakeRecoveryStore()
-        store.saved = ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+        store.saved = GrayscaleRecoveryRecord(
+            previous: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0),
+            applied: .screenGradeGrayscale
+        )
         let stuck = FakeColorFilterPreferences(state: .screenGradeGrayscale)
-        GrayscaleFilterOwner(preferences: stuck, store: store).recoverOrphan()
+        try expect(GrayscaleFilterOwner(preferences: stuck, store: store).recoverOrphan(), "Orphan recovery failed")
         try expect(!stuck.state.enabled, "A stuck grayscale filter was not turned off")
         try expect(store.saved == nil, "Recovery record left behind")
 
-        store.saved = ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+        store.saved = GrayscaleRecoveryRecord(
+            previous: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0),
+            applied: .screenGradeGrayscale
+        )
         let fixed = FakeColorFilterPreferences(state: ColorFilterState(enabled: true, type: 5, grayscaleIntensity: 1))
-        GrayscaleFilterOwner(preferences: fixed, store: store).recoverOrphan()
+        try expect(GrayscaleFilterOwner(preferences: fixed, store: store).recoverOrphan(), "Orphan recovery failed")
         try expect(fixed.state.type == 5 && fixed.state.enabled, "Recovery overwrote the person's own fix")
+        try expect(store.saved == nil, "Record was not cleared after user already fixed it")
     }),
-    ("A missing Color Filter API clears the stale record and reports failure", {
+    ("A missing Color Filter API retains the recovery record until resolved or discarded", {
         let store = FakeRecoveryStore()
-        store.saved = ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+        store.saved = GrayscaleRecoveryRecord(
+            previous: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0),
+            applied: .screenGradeGrayscale
+        )
         let missing = FakeColorFilterPreferences(state: .screenGradeGrayscale)
         missing.isAvailable = false
         let owner = GrayscaleFilterOwner(preferences: missing, store: store)
-        owner.recoverOrphan()
-        try expect(store.saved == nil, "A stale record survives forever")
+        try expect(!owner.recoverOrphan(), "Reported recovery success while API was unavailable")
+        try expect(store.saved != nil, "Discarded the only undo snapshot while API was unavailable")
         try expect(!owner.enable(), "Reported success without an API")
+
+        // When the API returns, recovery succeeds.
+        missing.isAvailable = true
+        try expect(owner.recoverOrphan(), "Did not recover once API became available")
+        try expect(!missing.state.enabled, "Did not turn off stuck grayscale")
+        try expect(store.saved == nil, "Record not cleared after verified recovery")
     }),
     ("A Color Filter setter that does nothing is reported as failure", {
         let preferences = FakeColorFilterPreferences(state: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0))
@@ -904,7 +930,7 @@ let tests: [(String, () throws -> Void)] = [
         let store = FakeRecoveryStore()
         let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
         try expect(!owner.enable(), "A no-op setter was reported as success")
-        try expect(store.saved == nil, "A failed enable left a recovery record")
+        try expect(store.saved == nil, "A failed enable that left system unchanged kept a recovery record")
     }),
     ("Re-selecting black & white after the person turned it off starts fresh", {
         let preferences = FakeColorFilterPreferences(state: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0))
@@ -914,8 +940,508 @@ let tests: [(String, () throws -> Void)] = [
         let personsChoice = ColorFilterState(enabled: true, type: 3, grayscaleIntensity: 1)
         preferences.state = personsChoice
         try expect(owner.enable(), "Could not turn grayscale back on")
-        owner.restore()
+        try expect(owner.restore(), "Restore failed")
         try expect(preferences.state == personsChoice, "Did not restore to the person's newer choice")
+    }),
+
+    // MARK: - Audit regressions (D01–D16, A01–A11, CRIT/HIGH/MED)
+
+    ("D01: Transient read error preserves ownership and never double-grades", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.dim)
+        let dimTable = display.shown[1]!
+
+        display.captureErrors[1] = .captureFailed(1002)
+        try controller.reconcile(trigger: .periodic)
+        guard case .unavailable = controller.status else {
+            throw TestFailure(description: "Unreadable display did not report unavailable")
+        }
+
+        // Reads succeed again without table having changed: must NOT adopt Dim as baseline!
+        display.captureErrors[1] = nil
+        try controller.reconcile(trigger: .periodic)
+        try expect(controller.status == .applied, "Did not return to applied when table still matched")
+        try expect(display.shown[1] == dimTable, "Transient read error double-graded the display")
+
+        try controller.select(.neutral)
+        try expect(display.shown[1] == defaultProfile, "Off did not restore original baseline after transient read error")
+    }),
+    ("D02: Off, Pause, Quit, and display handoff preserve a newer foreign calibration", {
+        let foreign = try profileTable(darken: 1.35, blueTrim: 0.75)
+
+        // Off
+        do {
+            let display = FakeDisplay(baseline: try profileTable())
+            let controller = DisplayColorController(provider: display)
+            try controller.select(.crisp)
+            display.shown[1] = foreign
+            let writesBefore = display.writes.count
+            try controller.select(.neutral)
+            try expect(display.writes.count == writesBefore, "Off overwrote a newer foreign calibration")
+            try expect(display.shown[1] == foreign, "Off clobbered foreign table")
+        }
+
+        // Quit
+        do {
+            let display = FakeDisplay(baseline: try profileTable())
+            let controller = DisplayColorController(provider: display)
+            try controller.select(.crisp)
+            display.shown[1] = foreign
+            let writesBefore = display.writes.count
+            controller.shutdown()
+            try expect(display.writes.count == writesBefore, "Quit overwrote a newer foreign calibration")
+            try expect(display.shown[1] == foreign, "Quit clobbered foreign table")
+        }
+
+        // Main-display handoff
+        do {
+            let display = FakeDisplay(baseline: try profileTable())
+            display.shown[2] = try identityTable()
+            let controller = DisplayColorController(provider: display)
+            try controller.select(.crisp)
+            display.shown[1] = foreign
+            display.mainID = 2
+            try controller.switchToMainDisplay()
+            try expect(display.shown[1] == foreign, "Display handoff overwrote foreign calibration on old display")
+        }
+    }),
+    ("D03: Selecting from Off and resuming from Pause refresh the live baseline", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        let newer = try profileTable(darken: 0.9, blueTrim: 0.92)
+        display.shown[1] = newer
+
+        // Select from Off without any prior reconcile
+        try controller.select(.warmPrint)
+        let expected = try LUTGenerator.makeTable(from: newer, preset: .warmPrint)
+        try expect(display.shown[1] == expected, "Select from Off used stale baseline")
+
+        // Pause, then change calibration underneath, then resume
+        try controller.setPaused(true)
+        try expect(display.shown[1] == newer, "Pause did not restore fresh baseline")
+        let evenNewer = try profileTable(darken: 1.2, blueTrim: 0.88)
+        display.shown[1] = evenNewer
+        try controller.setPaused(false)
+        let resumedExpected = try LUTGenerator.makeTable(from: evenNewer, preset: .warmPrint)
+        try expect(display.shown[1] == resumedExpected, "Resume used stale baseline")
+    }),
+    ("D04: Failed read-back after write reports unverified, and ignored 10% Natural Punch is caught", {
+        // Failed read-back after successful write
+        do {
+            let display = FakeDisplay()
+            let controller = DisplayColorController(provider: display)
+            display.captureErrorAfterNextWrite[1] = .captureFailed(99)
+            try controller.select(.dim)
+            guard case .unverified = controller.status else {
+                throw TestFailure(description: "Write without read-back was falsely reported as \(controller.status)")
+            }
+            // Subsequent successful read matching written table promotes back to .applied
+            try controller.reconcile(trigger: .periodic)
+            try expect(controller.status == .applied, "Matching read did not promote .unverified to .applied")
+        }
+
+        // Tolerance blind spot: 10% Natural Punch ignored by display
+        do {
+            let display = FakeDisplay()
+            display.ignoresWrites = true
+            let controller = DisplayColorController(provider: display)
+            try expectThrows("Ignored 10% Natural Punch write was accepted") {
+                try controller.select(.naturalPunch, strength: 0.1)
+            }
+            try expect(controller.status == .unavailable(.didNotStick), "Ignored 10% Natural Punch did not report .didNotStick")
+        }
+    }),
+    ("D05: Failed wake rebuild and display switch never retain stale .applied status", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.crisp)
+
+        // New profile arrives, apply fails
+        display.shown[1] = try profileTable(darken: 0.9, blueTrim: 1)
+        display.applyErrors[1] = .applyFailed(42)
+        try expectThrows("Failed wake rebuild did not throw") {
+            try controller.reconcile(trigger: .displayProfileChange)
+        }
+        guard case .unavailable(.applyFailed(42)) = controller.status else {
+            throw TestFailure(description: "Failed wake rebuild kept stale status: \(controller.status)")
+        }
+
+        // Display switch to readable monitor whose apply fails
+        display.applyErrors[1] = nil
+        display.shown[2] = try identityTable()
+        display.applyErrors[2] = .applyFailed(77)
+        display.mainID = 2
+        try expectThrows("Failed switch apply did not throw") {
+            try controller.switchToMainDisplay()
+        }
+        guard case .unavailable(.applyFailed(77)) = controller.status else {
+            throw TestFailure(description: "Failed display switch kept stale status: \(controller.status)")
+        }
+    }),
+    ("D06 / HIGH-1: Failed Pause/Off gamma restore keeps grayscale on; failed rollback never fakes ownership", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.noir)
+        display.applyErrors[1] = .applyFailed(5)
+        try expectThrows("Failed Pause did not throw") {
+            try controller.setPaused(true)
+        }
+        try expect(!controller.isPaused, "Failed Pause left controller paused")
+        try expect(display.grayscaleOn, "Failed Pause turned off grayscale while Noir stayed active")
+        try expect(controller.status == .applied, "Failed Pause corrupted status")
+
+        // Failed grayscale restore reports degraded
+        display.applyErrors[1] = nil
+        display.grayscaleRestoreSucceeds = false
+        try expectThrows("Failed grayscale restore did not throw") {
+            try controller.select(.neutral)
+        }
+        try expect(controller.status == .degraded(.grayscaleRestoreFailed), "Did not report degraded on failed grayscale restore")
+    }),
+    ("D07 / HIGH-2: Yielding gamma conflict disables grayscale; grayscale override survives wake and display switch", {
+        // Yielding gamma conflict on Noir must disable grayscale
+        do {
+            let display = FakeDisplay()
+            let controller = DisplayColorController(provider: display)
+            try controller.select(.noir)
+            let foreign = try profileTable(darken: 1.3, blueTrim: 0.7)
+            display.shown[1] = foreign
+            try controller.reconcile(trigger: .periodic)
+            display.shown[1] = foreign
+            try controller.reconcile(trigger: .periodic)
+            try expect(controller.status == .overridden(.anotherApp), "Did not yield")
+            try expect(!display.grayscaleOn, "Yielding gamma conflict left whole system stuck in grayscale")
+        }
+
+        // Manual grayscale turn-off must NOT flip back to .applied on wake or display switch
+        do {
+            let display = FakeDisplay(baseline: try profileTable())
+            display.shown[2] = try identityTable()
+            let controller = DisplayColorController(provider: display)
+            try controller.select(.noir)
+            display.grayscaleOn = false
+            try controller.reconcile(trigger: .periodic)
+            try expect(controller.status == .overridden(.grayscaleTurnedOff), "Did not record grayscale override")
+
+            // Wake reset must NOT flip back to .applied
+            display.shown[1] = try profileTable()
+            try controller.reconcile(trigger: .systemEvent)
+            try expect(controller.status == .overridden(.grayscaleTurnedOff), "Wake cleared grayscale override")
+            try expect(!display.grayscaleOn, "Wake re-enabled grayscale without retry")
+
+            // Main display switch must preserve override
+            display.mainID = 2
+            try controller.reconcile(trigger: .systemEvent)
+            try expect(controller.status == .overridden(.grayscaleTurnedOff), "Display switch cleared grayscale override")
+            try expect(!display.grayscaleOn, "Display switch re-enabled grayscale")
+        }
+    }),
+    ("D08 / HIGH-6: System event rebases at most once and intermittent foreign writes still yield", {
+        let display = FakeDisplay(baseline: try profileTable())
+        var uptime: TimeInterval = 100
+        let controller = DisplayColorController(provider: display, monotonicNow: { uptime })
+        try controller.select(.crisp)
+
+        // Intermittent foreign app with matching poll in between still yields within 60s
+        let foreign = try profileTable(darken: 1.25, blueTrim: 0.8)
+        display.shown[1] = foreign
+        try controller.reconcile(trigger: .periodic) // strike 1, challenged
+        uptime += 5
+        try controller.reconcile(trigger: .periodic) // matches our rewrite
+        uptime += 5
+        display.shown[1] = foreign
+        try controller.reconcile(trigger: .periodic) // strike 2 within 60s -> yield!
+        try expect(controller.status == .overridden(.anotherApp), "Intermittent foreign utility was never yielded to")
+    }),
+    ("D09 / D10: Grayscale restore preserves user intensity edits and retains record on failed restore", {
+        // User nudges grayscale intensity in System Settings -> restore must NOT overwrite it
+        do {
+            let preferences = FakeColorFilterPreferences(
+                state: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+            )
+            let store = FakeRecoveryStore()
+            let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
+            try expect(owner.enable(intensity: 1.0), "Enable failed")
+            let userTweaked = ColorFilterState(enabled: true, type: 1, grayscaleIntensity: 0.45)
+            preferences.state = userTweaked
+            try expect(!owner.isStillActive, "Did not detect user intensity tweak")
+            try expect(owner.restore(), "Restore failed")
+            try expect(preferences.state == userTweaked, "Restore overwrote user's newer grayscale intensity")
+        }
+
+        // Setter ignores restore -> undo record MUST be retained
+        do {
+            let preferences = FakeColorFilterPreferences(
+                state: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+            )
+            let store = FakeRecoveryStore()
+            let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
+            try expect(owner.enable(intensity: 1.0), "Enable failed")
+            preferences.ignoresWrites = true
+            try expect(!owner.restore(), "Ignored restore reported success")
+            try expect(store.saved != nil, "Ignored restore discarded the only undo snapshot")
+            try expect(owner.ownsFilter, "Ignored restore dropped ownership prematurely")
+        }
+
+        // Pre-existing matching grayscale is not claimed as ScreenGrade-owned
+        do {
+            let preferences = FakeColorFilterPreferences(state: .screenGradeGrayscale)
+            let store = FakeRecoveryStore()
+            let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
+            try expect(owner.enable(intensity: 1.0), "Enable should succeed when user already has grayscale on")
+            try expect(!owner.ownsFilter, "Claimed ownership over user's pre-existing grayscale")
+            try expect(store.saved == nil, "Wrote unnecessary recovery record for pre-existing grayscale")
+        }
+    }),
+    ("D11: Still-connected old display failing handoff restore records a warning", {
+        let display = FakeDisplay(baseline: try profileTable())
+        display.shown[2] = try identityTable()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.matte)
+        display.applyErrors[1] = .applyFailed(1001) // display 1 still active!
+        display.mainID = 2
+        try controller.switchToMainDisplay()
+        try expect(controller.lastHandoffWarning != nil, "Still-connected old display restore failure was silently dropped")
+    }),
+    ("D12 / HIGH-4: Strength 0% releases display and B&W grayscale scales with strength", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.noir, strength: 0.4)
+        try expect(display.grayscaleOn, "Noir at 40% did not enable grayscale")
+        try expect(abs(display.grayscaleIntensity - 0.4) < 0.001, "Grayscale intensity did not scale with strength")
+
+        try controller.setStrength(0)
+        try expect(!display.grayscaleOn, "0% Noir left grayscale turned on")
+        try expect(!controller.ownsDisplay, "0% strength kept gamma ownership")
+        try expect(display.shown[1] == defaultProfile, "0% strength did not restore baseline")
+        try expect(controller.selection == .noir, "0% strength forgot selected look")
+        try expect(controller.status == .applied, "0% strength should stay applied")
+    }),
+    ("D13 / MED-8: Strength slider while overridden stages strength without fighting", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.crisp, strength: 1.0)
+        let foreign = try profileTable(darken: 1.3, blueTrim: 0.7)
+        display.shown[1] = foreign
+        try controller.reconcile(trigger: .periodic)
+        display.shown[1] = foreign
+        try controller.reconcile(trigger: .periodic)
+        try expect(controller.status == .overridden(.anotherApp), "Did not yield")
+
+        let writesBefore = display.writes.count
+        try controller.setStrength(0.5)
+        try expect(display.writes.count == writesBefore, "setStrength fought the other app while overridden")
+        try expect(controller.strength == 0.5, "Staged strength was not stored")
+        try expect(display.shown[1] == foreign, "Foreign table was overwritten")
+
+        try controller.retry()
+        let expected = try LUTGenerator.makeTable(from: foreign, preset: .crisp, strength: 0.5)
+        try expect(display.shown[1] == expected, "Retry did not apply staged strength")
+    }),
+    ("D14 / MED-7: Explicit select and Off clear reset accounting", {
+        let display = FakeDisplay(baseline: try profileTable())
+        var uptime: TimeInterval = 1_000
+        let controller = DisplayColorController(provider: display, monotonicNow: { uptime })
+        try controller.select(.nordic)
+        for _ in 0..<DisplayColorController.maxResetsPerMinute {
+            display.shown[1] = try profileTable()
+            uptime += 2
+            try controller.reconcile(trigger: .periodic)
+        }
+        try expect(controller.status == .applied, "Yielded before hitting budget")
+        // Explicit new selection clears reset budget
+        try controller.select(.crisp)
+        display.shown[1] = try profileTable()
+        uptime += 2
+        try controller.reconcile(trigger: .periodic)
+        try expect(controller.status == .applied, "Old reset history caused immediate yield after new selection")
+    }),
+
+    // MARK: - GradeSession regressions (A01–A11, HIGH-3, HIGH-7, MED-1..5)
+
+    ("A01 / HIGH-3: Failed Pause, Resume, Compare, and Select keep session flags and deadlines consistent", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let clock = Date(timeIntervalSince1970: 10_000)
+        let defaults = makeIsolatedDefaults()
+        let controller = DisplayColorController(provider: display)
+        let session = GradeSession(
+            controller: controller,
+            defaults: defaults,
+            loginItemManager: FakeLoginItemManager(),
+            displayContextProvider: FakeDisplayContextProvider(),
+            now: { clock }
+        )
+
+        session.select(.dim)
+        display.applyErrors[1] = .applyFailed(9)
+        session.pause(for: 3_600)
+        try expect(!session.isPaused, "Failed pause left session.isPaused true")
+        try expect(session.pausedUntil == nil, "Failed pause left pausedUntil set")
+
+        // Succeed a timed pause, then fail selecting another look -> deadline MUST survive
+        display.applyErrors[1] = nil
+        session.pause(for: 3_600)
+        try expect(session.isPaused && session.pausedUntil != nil, "Timed pause did not engage")
+        let deadline = session.pausedUntil
+
+        display.applyErrors[1] = .applyFailed(10)
+        session.select(.crisp)
+        try expect(session.selection == .dim, "Failed select changed selection")
+        try expect(session.isPaused, "Failed select cleared pause flag")
+        try expect(session.pausedUntil == deadline, "Failed select wiped timed pause deadline")
+
+        // Failed resume keeps pause state
+        session.resume()
+        try expect(session.isPaused, "Failed resume cleared isPaused")
+
+        // Succeed resume, then fail beginCompare
+        display.applyErrors[1] = nil
+        session.resume()
+        try expect(!session.isPaused, "Resume did not clear pause")
+        display.applyErrors[1] = .applyFailed(11)
+        session.beginCompare()
+        try expect(!session.isComparing, "Failed beginCompare left session comparing")
+    }),
+    ("A02 / HIGH-7: Failed select from Off keeps attention active and retries the requested look", {
+        let display = FakeDisplay()
+        display.ignoresWrites = true
+        let defaults = makeIsolatedDefaults()
+        let controller = DisplayColorController(provider: display)
+        let session = GradeSession(
+            controller: controller,
+            defaults: defaults,
+            loginItemManager: FakeLoginItemManager(),
+            displayContextProvider: FakeDisplayContextProvider()
+        )
+
+        session.select(.chrome)
+        try expect(session.selection == .neutral, "Failed select from Off did not keep neutral")
+        try expect(session.needsAttention, "needsAttention was false after failed select from Off")
+        try expect(session.pendingRetryPreset == .chrome, "Did not remember failed preset for Try Again")
+
+        display.ignoresWrites = false
+        session.retry()
+        try expect(session.selection == .chrome, "Try Again retried Off instead of Chrome")
+        try expect(session.status == .applied, "Retry did not apply Chrome")
+    }),
+    ("A04 / MED-3: Timed pause resumes immediately on wake once wall clock passes deadline", {
+        let display = FakeDisplay(baseline: try profileTable())
+        var clock = Date(timeIntervalSince1970: 50_000)
+        let defaults = makeIsolatedDefaults()
+        let controller = DisplayColorController(provider: display)
+        let session = GradeSession(
+            controller: controller,
+            defaults: defaults,
+            loginItemManager: FakeLoginItemManager(),
+            displayContextProvider: FakeDisplayContextProvider(),
+            now: { clock }
+        )
+
+        session.select(.evening)
+        session.pause(for: 3_600)
+        try expect(session.isPaused, "Timed pause did not start")
+
+        // Simulate sleeping 8 hours
+        clock.addTimeInterval(8 * 3_600)
+        session.reconcilePauseExpiry()
+        try expect(!session.isPaused, "Timed pause did not resume after wall clock passed deadline")
+        try expect(session.status == .applied, "Look did not re-apply after wake expiry")
+    }),
+    ("A05 / MED-2: Display switch updates displayName in sync and scopeLine reflects state truthfully", {
+        let display = FakeDisplay()
+        display.shown[2] = try profileTable()
+        let context = FakeDisplayContextProvider(names: [1: "Built-in Display", 2: "Studio Display"], count: 2)
+        let defaults = makeIsolatedDefaults()
+        let controller = DisplayColorController(provider: display)
+        let session = GradeSession(
+            controller: controller,
+            defaults: defaults,
+            loginItemManager: FakeLoginItemManager(),
+            displayContextProvider: context
+        )
+
+        session.select(.crisp)
+        try expect(session.displayName == "Built-in Display", "Wrong initial display name")
+        session.pause(for: nil)
+        try expect(session.scopeLine.contains("Paused"), "Scope line claimed active change while paused: \(session.scopeLine)")
+        session.resume()
+
+        display.mainID = 2
+        try controller.reconcile(trigger: .systemEvent)
+        session.retry()
+        try expect(session.displayName == "Studio Display", "displayName stayed stale after display switch")
+    }),
+    ("A06 / MED-5: Login item errors survive unavailable display status and preserve requiresApproval", {
+        let display = FakeDisplay()
+        display.captureErrors[1] = .captureFailed(1001)
+        let loginManager = FakeLoginItemManager()
+        loginManager.shouldThrowOnRegister = true
+        let defaults = makeIsolatedDefaults()
+        let controller = DisplayColorController(provider: display)
+        let session = GradeSession(
+            controller: controller,
+            defaults: defaults,
+            loginItemManager: loginManager,
+            displayContextProvider: FakeDisplayContextProvider()
+        )
+
+        try expect(!session.toggleLaunchAtLogin(), "Expected login toggle failure")
+        try expect(session.loginItemError != nil, "Login item error was lost while display unavailable")
+        session.retry() // still unavailable; must NOT wipe loginItemError
+        try expect(session.loginItemError != nil, "sync() wiped loginItemError during .unavailable status")
+
+        loginManager.shouldThrowOnRegister = false
+        loginManager.state = .requiresApproval
+        session.refreshLaunchAtLogin()
+        try expect(session.launchAtLoginState == .requiresApproval, "Collapsed requiresApproval")
+        _ = session.toggleLaunchAtLogin()
+        try expect(loginManager.openedSettingsCount == 1, "requiresApproval did not open System Settings")
+    }),
+    ("A07 / MED-1: Retired presets migrate cleanly, duplicates/neutral filtered, failed strength not persisted", {
+        let defaults = makeIsolatedDefaults()
+        defaults.set("goldenHour", forKey: "selection")
+        defaults.set(["openAir", "neutral", "softClarity", "shadowDetail", "shadowDetail"], forKey: "favorites")
+        defaults.set(["goldenHour": 0.65, "crisp": 1.5, "dim": Double.nan], forKey: "strengths")
+
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        let session = GradeSession(
+            controller: controller,
+            defaults: defaults,
+            loginItemManager: FakeLoginItemManager(),
+            displayContextProvider: FakeDisplayContextProvider()
+        )
+
+        try expect(session.favorites == [.softClarity, .naturalPunch], "Favorites migration/dedup failed: \(session.favorites)")
+        try expect(abs(session.strength(for: .warmPrint) - 0.65) < 0.001, "Retired strength key did not migrate")
+        try expect(session.strength(for: .crisp) == 1.0, "Out-of-range strength was not clamped")
+        try expect(session.strength(for: .dim) == 1.0, "NaN strength was not ignored")
+
+        session.restoreRememberedLook()
+        try expect(session.selection == .warmPrint, "Retired selection 'goldenHour' did not migrate to Warm Print")
+
+        // MED-1: Failed setStrength must NOT persist rejected value
+        display.applyErrors[1] = .applyFailed(55)
+        session.setStrength(0.25, commit: true)
+        try expect(abs(session.strength - 0.65) < 0.001, "Failed setStrength mutated session strength")
+        try expect(abs(session.strength(for: .warmPrint) - 0.65) < 0.001, "Failed setStrength persisted rejected value")
+    }),
+    ("A11: Closing the popover cancels pending black & white confirmation", {
+        let display = FakeDisplay()
+        let defaults = makeIsolatedDefaults()
+        let controller = DisplayColorController(provider: display)
+        let session = GradeSession(
+            controller: controller,
+            defaults: defaults,
+            loginItemManager: FakeLoginItemManager(),
+            displayContextProvider: FakeDisplayContextProvider()
+        )
+
+        session.select(.noir)
+        try expect(session.pendingMonoPreset == .noir, "Expected pending mono confirmation")
+        session.popoverDidClose()
+        try expect(session.pendingMonoPreset == nil, "Pending mono confirmation survived popover close")
     }),
 ]
 
@@ -939,20 +1465,33 @@ if failures == 0 {
 
 // MARK: - Fakes
 
+private func makeIsolatedDefaults() -> UserDefaults {
+    let suite = "local.ravitejakarra.ScreenGrade.selftest.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    return defaults
+}
+
 /// A display system with real state: what each display shows, which can be
 /// changed underneath the controller, reads and writes that can fail, and a
 /// display that can silently ignore writes.
+@MainActor
 private final class FakeDisplay: DisplayGammaProviding {
     var mainID: CGDirectDisplayID = 1
+    var activeDisplays: Set<CGDirectDisplayID> = [1, 2]
     var shown: [CGDirectDisplayID: DisplayGammaTable]
     var captureErrors: [CGDirectDisplayID: DisplayColorError] = [:]
+    var oneShotCaptureErrors: [CGDirectDisplayID: DisplayColorError] = [:]
+    var captureErrorAfterNextWrite: [CGDirectDisplayID: DisplayColorError] = [:]
     var applyErrors: [CGDirectDisplayID: DisplayColorError] = [:]
     var ignoresWrites = false
     var writes: [CGDirectDisplayID] = []
     var log: [String] = []
 
     var grayscaleAvailable = true
+    var grayscaleRestoreSucceeds = true
     var grayscaleOn = false
+    var grayscaleIntensity: Double = 0
     private(set) var grayscaleOwned = false
     var recoveryCount = 0
 
@@ -964,8 +1503,13 @@ private final class FakeDisplay: DisplayGammaProviding {
         mainID
     }
 
+    func isDisplayActive(_ displayID: CGDirectDisplayID) -> Bool {
+        activeDisplays.contains(displayID)
+    }
+
     func captureTable(for displayID: CGDirectDisplayID) throws -> DisplayGammaTable {
         log.append("capture:\(displayID)")
+        if let oneShot = oneShotCaptureErrors.removeValue(forKey: displayID) { throw oneShot }
         if let error = captureErrors[displayID] { throw error }
         guard let table = shown[displayID] else { throw DisplayColorError.invalidGammaTable }
         return table
@@ -978,33 +1522,47 @@ private final class FakeDisplay: DisplayGammaProviding {
         if !ignoresWrites {
             shown[displayID] = table
         }
+        if let nextCaptureErr = captureErrorAfterNextWrite.removeValue(forKey: displayID) {
+            oneShotCaptureErrors[displayID] = nextCaptureErr
+        }
     }
 
-    func enableGrayscale() -> GrayscaleBackend {
+    func enableGrayscale(intensity: Double) -> GrayscaleBackend {
         guard grayscaleAvailable else { return .unavailable }
         log.append("gray:on")
         grayscaleOn = true
+        grayscaleIntensity = intensity
         grayscaleOwned = true
         return .systemFilter
     }
 
-    func disableGrayscale() {
+    @discardableResult
+    func disableGrayscale() -> Bool {
         log.append("gray:off")
+        guard grayscaleRestoreSucceeds else { return false }
         grayscaleOn = false
+        grayscaleIntensity = 0
         grayscaleOwned = false
+        return true
     }
 
     var ownsGrayscale: Bool {
         grayscaleOwned
     }
 
+    var activeGrayscaleBackend: GrayscaleBackend? {
+        grayscaleOwned ? .systemFilter : nil
+    }
+
     func isOwnedGrayscaleStillActive() -> Bool {
         grayscaleOwned && grayscaleOn
     }
 
-    func recoverInterruptedGrayscale() {
+    @discardableResult
+    func recoverInterruptedGrayscale() -> Bool {
         log.append("recover")
         recoveryCount += 1
+        return true
     }
 }
 
@@ -1029,14 +1587,59 @@ private final class FakeColorFilterPreferences: ColorFilterPreferences {
 }
 
 private final class FakeRecoveryStore: ColorFilterRecoveryStore {
-    var saved: ColorFilterState?
+    var saved: GrayscaleRecoveryRecord?
 
-    func load() -> ColorFilterState? {
+    func load() -> GrayscaleRecoveryRecord? {
         saved
     }
 
-    func save(_ state: ColorFilterState?) {
-        saved = state
+    func save(_ record: GrayscaleRecoveryRecord?) {
+        saved = record
+    }
+}
+
+@MainActor
+private final class FakeLoginItemManager: LoginItemManaging {
+    var state: LaunchAtLoginState = .disabled
+    var shouldThrowOnRegister = false
+    var shouldThrowOnUnregister = false
+    var openedSettingsCount = 0
+
+    func register() throws {
+        if shouldThrowOnRegister {
+            throw NSError(domain: "Test", code: 1)
+        }
+        state = .enabled
+    }
+
+    func unregister() throws {
+        if shouldThrowOnUnregister {
+            throw NSError(domain: "Test", code: 2)
+        }
+        state = .disabled
+    }
+
+    func openSystemSettings() {
+        openedSettingsCount += 1
+    }
+}
+
+@MainActor
+private final class FakeDisplayContextProvider: DisplayContextProviding {
+    var names: [CGDirectDisplayID: String]
+    var count: Int
+
+    init(names: [CGDirectDisplayID: String] = [1: "Main Display"], count: Int = 1) {
+        self.names = names
+        self.count = count
+    }
+
+    func screenCount() -> Int {
+        count
+    }
+
+    func displayName(for displayID: CGDirectDisplayID) -> String {
+        names[displayID] ?? "Display \(displayID)"
     }
 }
 
