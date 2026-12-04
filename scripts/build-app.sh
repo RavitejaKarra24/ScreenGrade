@@ -41,29 +41,16 @@ cp -p "$BIN_DIR/$APP_NAME" "$CONTENTS_DIR/MacOS/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 
-# SwiftPM writes target resources beside the executable. Preserve standard
-# bundles; normalize flat bundles so codesign accepts them inside an .app.
-while IFS= read -r -d '' source_bundle; do
-    bundle_name="$(basename "$source_bundle")"
-    destination_bundle="$RESOURCES_DIR/$bundle_name"
-    cp -R "$source_bundle" "$destination_bundle"
-
-    if [[ ! -f "$destination_bundle/Contents/Info.plist" ]]; then
-        mkdir -p "$destination_bundle/Contents/Resources"
-        find "$destination_bundle" -mindepth 1 -maxdepth 1 ! -name Contents -exec mv {} "$destination_bundle/Contents/Resources/" \;
-        cat >"$destination_bundle/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-    <key>CFBundleIdentifier</key><string>local.ravitejakarra.ScreenGrade.${bundle_name%.bundle}</string>
-    <key>CFBundleName</key><string>${bundle_name%.bundle}</string>
-    <key>CFBundlePackageType</key><string>BNDL</string>
-</dict></plist>
-PLIST
+# Tie every build to its source, so "which version are you on?" has an answer.
+if git -C "$ROOT_DIR" rev-parse HEAD >/dev/null 2>&1; then
+    BUILD_NUMBER="$(git -C "$ROOT_DIR" rev-list --count HEAD)"
+    REVISION="$(git -C "$ROOT_DIR" rev-parse --short HEAD)"
+    if [[ -n "$(git -C "$ROOT_DIR" status --porcelain -- Sources Resources Package.swift)" ]]; then
+        REVISION="$REVISION-modified"
     fi
-
-    /usr/bin/codesign --force --sign - --timestamp=none "$destination_bundle"
-done < <(find "$BIN_DIR" -maxdepth 1 -type d -name "${APP_NAME}_*.bundle" -print0)
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$CONTENTS_DIR/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :ScreenGradeSourceRevision string $REVISION" "$CONTENTS_DIR/Info.plist"
+fi
 
 /usr/bin/plutil -lint "$CONTENTS_DIR/Info.plist"
 /usr/bin/codesign --force --sign - --timestamp=none "$APP_DIR"

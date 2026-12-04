@@ -2,13 +2,148 @@ import AppKit
 import Foundation
 import QuartzCore
 
-public enum GrayscaleTint: Equatable, Sendable {
-    case neutral
-    case silver
-    case warm
+/// How black & white is being produced, when ScreenGrade has it on.
+public enum GrayscaleBackend: Equatable, Sendable {
+    /// The system Accessibility Color Filter (sharp, all displays).
+    case systemFilter
+    /// A fullscreen backdrop overlay, used only when the system filter is unavailable.
+    case overlay
+    /// Neither path works on this macOS.
+    case unavailable
 }
 
-/// System-wide grayscale for mono presets.
+// MARK: - Ownership of the system Color Filter preference
+
+/// The three values of the Accessibility Color Filter preference ScreenGrade touches.
+public struct ColorFilterState: Equatable, Sendable {
+    public var enabled: Bool
+    public var type: Int
+    public var grayscaleIntensity: Double
+
+    public init(enabled: Bool, type: Int, grayscaleIntensity: Double) {
+        self.enabled = enabled
+        self.type = type
+        self.grayscaleIntensity = grayscaleIntensity
+    }
+
+    /// The Color Filter type macOS uses for grayscale.
+    public static let grayscaleType = 1
+    /// What ScreenGrade writes when a black & white look is on.
+    public static let screenGradeGrayscale = ColorFilterState(
+        enabled: true,
+        type: grayscaleType,
+        grayscaleIntensity: 1
+    )
+
+    /// True when the preference still shows the grayscale ScreenGrade turned on.
+    /// Intensity is deliberately ignored: nudging it is still "grayscale on".
+    public var isGrayscaleOn: Bool {
+        enabled && type == Self.grayscaleType
+    }
+}
+
+/// Read/write access to the system Color Filter preference.
+public protocol ColorFilterPreferences: AnyObject {
+    var isAvailable: Bool { get }
+    func read() -> ColorFilterState
+    func write(_ state: ColorFilterState)
+}
+
+/// Durable storage for "what the Color Filter looked like before ScreenGrade
+/// changed it", so a crash or force quit can be undone on the next launch.
+public protocol ColorFilterRecoveryStore: AnyObject {
+    func load() -> ColorFilterState?
+    func save(_ state: ColorFilterState?)
+}
+
+/// Turns system grayscale on and off without trampling choices the person makes
+/// in System Settings in the meantime.
+///
+/// - Before changing anything it records the previous state durably.
+/// - It only puts that state back if the preference still shows *its* grayscale.
+///   If the person has since picked another filter or turned filters off, that
+///   newer choice wins and the record is simply dropped.
+/// - A record left behind by a crash is resolved the same way on next launch.
+public final class GrayscaleFilterOwner {
+    private let preferences: ColorFilterPreferences
+    private let store: ColorFilterRecoveryStore
+    public private(set) var previousState: ColorFilterState?
+
+    public init(preferences: ColorFilterPreferences, store: ColorFilterRecoveryStore) {
+        self.preferences = preferences
+        self.store = store
+    }
+
+    public var ownsFilter: Bool {
+        previousState != nil
+    }
+
+    /// True while ScreenGrade owns the filter and it is still showing grayscale.
+    public var isStillActive: Bool {
+        ownsFilter && preferences.read().isGrayscaleOn
+    }
+
+    /// Turn grayscale on. Returns false if the preference is unavailable or the
+    /// write did not take, in which case nothing is left changed.
+    public func enable() -> Bool {
+        guard preferences.isAvailable else {
+            return false
+        }
+        if ownsFilter {
+            if isStillActive {
+                return true
+            }
+            // The person turned our grayscale off themselves. That was their
+            // call; forget the old record and start over from what they chose.
+            previousState = nil
+            store.save(nil)
+        }
+
+        let before = preferences.read()
+        // Record before touching anything: if this process dies between here and
+        // `restore`, the next launch is the only thing that can put it back.
+        store.save(before)
+        preferences.write(.screenGradeGrayscale)
+
+        guard preferences.read().isGrayscaleOn else {
+            // The private setter did nothing. Leave the preference as we found it.
+            preferences.write(before)
+            store.save(nil)
+            return false
+        }
+        previousState = before
+        return true
+    }
+
+    /// Put back the state from before `enable`, unless the person changed it since.
+    public func restore() {
+        guard let previousState else {
+            return
+        }
+        if preferences.isAvailable, preferences.read().isGrayscaleOn {
+            preferences.write(previousState)
+        }
+        self.previousState = nil
+        store.save(nil)
+    }
+
+    /// Resolve a record a previous run left behind (crash, force quit, SIGKILL).
+    public func recoverOrphan() {
+        guard !ownsFilter, let orphan = store.load() else {
+            return
+        }
+        if preferences.isAvailable, preferences.read().isGrayscaleOn {
+            preferences.write(orphan)
+        }
+        // Cleared even when the preference API has vanished, so a stale record
+        // is not retried on every launch forever.
+        store.save(nil)
+    }
+}
+
+// MARK: - App-wide grayscale
+
+/// System-wide grayscale for black & white presets.
 ///
 /// `CGDisplayForceToGray` is a no-op on modern macOS (flag flips, picture
 /// does not). This uses Accessibility Color Filters (MediaAccessibility) when
@@ -16,174 +151,164 @@ public enum GrayscaleTint: Equatable, Sendable {
 /// a fallback.
 @MainActor
 enum DisplayGrayscale {
-    private static var enabled = false
-    private static var tint: GrayscaleTint = .neutral
-    private static var accessibilitySnapshot: AccessibilityColorFilter.AccessibilitySnapshot?
+    private static var backend: GrayscaleBackend?
+    private static let owner = GrayscaleFilterOwner(
+        preferences: SystemColorFilterPreferences(),
+        store: DefaultsColorFilterRecoveryStore()
+    )
 
-    static var isEnabled: Bool { enabled }
+    static var isOwned: Bool {
+        backend != nil
+    }
 
-    static func setEnabled(_ enabled: Bool, tint: GrayscaleTint = .neutral) {
-        let wasEnabled = self.enabled
-        self.enabled = enabled
-        self.tint = tint
-
-        if enabled {
-            if !wasEnabled {
-                accessibilitySnapshot = AccessibilityColorFilter.enableGrayscale()
-            }
-
-            if accessibilitySnapshot == nil {
-                OverlayController.shared.show(tint: tint)
-            } else {
-                // The system filter preserves native display resolution. Do not
-                // stack a sampled backdrop over it, which softens text and edges.
-                OverlayController.shared.hide()
-            }
-        } else if wasEnabled {
-            OverlayController.shared.hide()
-            AccessibilityColorFilter.restore(accessibilitySnapshot)
-            accessibilitySnapshot = nil
+    static var isStillActive: Bool {
+        switch backend {
+        case .systemFilter: owner.isStillActive
+        case .overlay: OverlayController.shared.isShowing
+        case .unavailable, nil: false
         }
+    }
+
+    static func enable() -> GrayscaleBackend {
+        if let backend, isStillActive {
+            return backend
+        }
+        if backend == .overlay {
+            OverlayController.shared.hide()
+        }
+        backend = nil
+
+        if owner.enable() {
+            backend = .systemFilter
+            return .systemFilter
+        }
+        if OverlayController.shared.show() {
+            backend = .overlay
+            return .overlay
+        }
+        return .unavailable
+    }
+
+    static func disable() {
+        switch backend {
+        case .systemFilter: owner.restore()
+        case .overlay: OverlayController.shared.hide()
+        case .unavailable, nil: break
+        }
+        backend = nil
     }
 
     /// Undo a grayscale filter left behind by a previous run that never got to
     /// clean up — a crash, a force quit, or a `SIGKILL`. The filter is a
-    /// persistent system-wide preference, so without this the user's whole Mac
+    /// persistent system-wide preference, so without this the person's whole Mac
     /// stays gray with nothing pointing back at ScreenGrade.
     static func recoverInterruptedGrayscale() {
-        guard !enabled else { return }
-        AccessibilityColorFilter.restoreOrphanedSnapshot()
+        guard backend == nil else { return }
+        owner.recoverOrphan()
     }
 }
 
-// MARK: - Accessibility Color Filters (MediaAccessibility)
+// MARK: - Defaults domain
 
-private enum AccessibilityColorFilter {
-    private static let colorCategory = 1
-    private static let grayscaleType = 1
+public enum ScreenGradeDefaults {
+    public static let suiteName = "local.ravitejakarra.ScreenGrade"
 
-    struct AccessibilitySnapshot: Sendable {
-        let enabled: Bool
-        let type: Int
-        let grayscaleIntensity: Double
-    }
-
-    private static let getEnabled = loadSym("MADisplayFilterPrefGetCategoryEnabled") {
-        unsafeBitCast($0, to: (@convention(c) (Int) -> Bool).self)
-    }
-    private static let setEnabled = loadSym("MADisplayFilterPrefSetCategoryEnabled") {
-        unsafeBitCast($0, to: (@convention(c) (Int, Bool) -> Void).self)
-    }
-    private static let getType = loadSym("MADisplayFilterPrefGetType") {
-        unsafeBitCast($0, to: (@convention(c) (Int) -> Int).self)
-    }
-    private static let setType = loadSym("MADisplayFilterPrefSetType") {
-        unsafeBitCast($0, to: (@convention(c) (Int, Int) -> Void).self)
-    }
-    private static let getGray = loadSym("MADisplayFilterPrefGetGrayscaleCorrectionIntensity") {
-        unsafeBitCast($0, to: (@convention(c) (Int) -> Double).self)
-    }
-    private static let setGray = loadSym("MADisplayFilterPrefSetGrayscaleCorrectionIntensity") {
-        unsafeBitCast($0, to: (@convention(c) (Int, Double) -> Void).self)
-    }
-    private static let suspend = loadSym("MADisplayFilterPrefSuspendNotifications") {
-        unsafeBitCast($0, to: (@convention(c) (Bool) -> Void).self)
-    }
-
-    static func enableGrayscale() -> AccessibilitySnapshot? {
-        guard
-            let getEnabled,
-            let setEnabled,
-            let getType,
-            let setType,
-            let getGray,
-            let setGray
-        else {
-            return nil
+    /// The packaged app and a `swift run` build must share one preference
+    /// domain, or a crash-recovery record written by one is invisible to the
+    /// other. An unbundled executable gets the app's domain explicitly.
+    // UserDefaults is documented as thread-safe.
+    nonisolated(unsafe) public static let shared: UserDefaults = {
+        if Bundle.main.bundleIdentifier == nil, let suite = UserDefaults(suiteName: suiteName) {
+            return suite
         }
+        return .standard
+    }()
+}
 
-        let snapshot = AccessibilitySnapshot(
-            enabled: getEnabled(colorCategory),
-            type: getType(colorCategory),
-            grayscaleIntensity: getGray(colorCategory)
-        )
+private final class DefaultsColorFilterRecoveryStore: ColorFilterRecoveryStore {
+    private let key = "ScreenGrade.accessibilityColorFilterSnapshot"
 
-        // Persist before touching anything. If this process dies between here
-        // and `restore`, the next launch is the only thing that can put the
-        // user's settings back.
-        persist(snapshot)
-
-        suspend?(true)
-        setType(colorCategory, grayscaleType)
-        setGray(colorCategory, 1.0)
-        setEnabled(colorCategory, true)
-        suspend?(false)
-        postSettingsChanged()
-        return snapshot
-    }
-
-    static func restore(_ snapshot: AccessibilitySnapshot?) {
+    func load() -> ColorFilterState? {
         guard
-            let snapshot,
-            let setEnabled,
-            let setType,
-            let setGray
-        else {
-            return
-        }
-
-        suspend?(true)
-        setEnabled(colorCategory, snapshot.enabled)
-        setType(colorCategory, snapshot.type)
-        setGray(colorCategory, snapshot.grayscaleIntensity)
-        suspend?(false)
-        postSettingsChanged()
-        persist(nil)
-    }
-
-    /// Restore a snapshot that a previous run persisted but never consumed.
-    static func restoreOrphanedSnapshot() {
-        guard let orphaned = loadPersisted() else { return }
-        restore(orphaned)
-    }
-
-    // MARK: - Snapshot persistence
-
-    private static let snapshotKey = "ScreenGrade.accessibilityColorFilterSnapshot"
-
-    private static func persist(_ snapshot: AccessibilitySnapshot?) {
-        let defaults = UserDefaults.standard
-        guard let snapshot else {
-            defaults.removeObject(forKey: snapshotKey)
-            return
-        }
-        defaults.set(
-            [
-                "enabled": snapshot.enabled,
-                "type": snapshot.type,
-                "grayscaleIntensity": snapshot.grayscaleIntensity
-            ],
-            forKey: snapshotKey
-        )
-    }
-
-    private static func loadPersisted() -> AccessibilitySnapshot? {
-        guard
-            let stored = UserDefaults.standard.dictionary(forKey: snapshotKey),
+            let stored = ScreenGradeDefaults.shared.dictionary(forKey: key),
             let enabled = stored["enabled"] as? Bool,
             let type = stored["type"] as? Int,
             let intensity = stored["grayscaleIntensity"] as? Double
         else {
             return nil
         }
-        return AccessibilitySnapshot(
-            enabled: enabled,
-            type: type,
-            grayscaleIntensity: intensity
+        return ColorFilterState(enabled: enabled, type: type, grayscaleIntensity: intensity)
+    }
+
+    func save(_ state: ColorFilterState?) {
+        let defaults = ScreenGradeDefaults.shared
+        guard let state else {
+            defaults.removeObject(forKey: key)
+            return
+        }
+        defaults.set(
+            [
+                "enabled": state.enabled,
+                "type": state.type,
+                "grayscaleIntensity": state.grayscaleIntensity,
+                "recordVersion": 2
+            ],
+            forKey: key
+        )
+    }
+}
+
+// MARK: - Accessibility Color Filters (MediaAccessibility, private)
+
+private final class SystemColorFilterPreferences: ColorFilterPreferences {
+    private let colorCategory = 1
+
+    private let getEnabled = loadSym("MADisplayFilterPrefGetCategoryEnabled") {
+        unsafeBitCast($0, to: (@convention(c) (Int) -> Bool).self)
+    }
+    private let setEnabled = loadSym("MADisplayFilterPrefSetCategoryEnabled") {
+        unsafeBitCast($0, to: (@convention(c) (Int, Bool) -> Void).self)
+    }
+    private let getType = loadSym("MADisplayFilterPrefGetType") {
+        unsafeBitCast($0, to: (@convention(c) (Int) -> Int).self)
+    }
+    private let setType = loadSym("MADisplayFilterPrefSetType") {
+        unsafeBitCast($0, to: (@convention(c) (Int, Int) -> Void).self)
+    }
+    private let getGray = loadSym("MADisplayFilterPrefGetGrayscaleCorrectionIntensity") {
+        unsafeBitCast($0, to: (@convention(c) (Int) -> Double).self)
+    }
+    private let setGray = loadSym("MADisplayFilterPrefSetGrayscaleCorrectionIntensity") {
+        unsafeBitCast($0, to: (@convention(c) (Int, Double) -> Void).self)
+    }
+    private let suspend = loadSym("MADisplayFilterPrefSuspendNotifications") {
+        unsafeBitCast($0, to: (@convention(c) (Bool) -> Void).self)
+    }
+
+    var isAvailable: Bool {
+        getEnabled != nil && setEnabled != nil && getType != nil
+            && setType != nil && getGray != nil && setGray != nil
+    }
+
+    func read() -> ColorFilterState {
+        ColorFilterState(
+            enabled: getEnabled?(colorCategory) ?? false,
+            type: getType?(colorCategory) ?? 0,
+            grayscaleIntensity: getGray?(colorCategory) ?? 0
         )
     }
 
-    private static func postSettingsChanged() {
+    func write(_ state: ColorFilterState) {
+        guard let setEnabled, let setType, let setGray else { return }
+        suspend?(true)
+        setType(colorCategory, state.type)
+        setGray(colorCategory, state.grayscaleIntensity)
+        setEnabled(colorCategory, state.enabled)
+        suspend?(false)
+        postSettingsChanged()
+    }
+
+    private func postSettingsChanged() {
         let names = [
             "com.apple.mediaaccessibility.displayFilterSettingsChanged",
             "com.apple.accessibility.displayFilterSettingsChanged",
@@ -217,22 +342,22 @@ private enum AccessibilityColorFilter {
 
         CFPreferencesAppSynchronize("com.apple.mediaaccessibility" as CFString)
     }
+}
 
-    private static func loadSym<T>(_ name: String, cast: (UnsafeMutableRawPointer) -> T) -> T? {
-        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) {
+private func loadSym<T>(_ name: String, cast: (UnsafeMutableRawPointer) -> T) -> T? {
+    if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) {
+        return cast(symbol)
+    }
+    let paths = [
+        "/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility",
+        "/System/Library/Frameworks/MediaAccessibility.framework/Versions/A/MediaAccessibility"
+    ]
+    for path in paths {
+        if let handle = dlopen(path, RTLD_NOW), let symbol = dlsym(handle, name) {
             return cast(symbol)
         }
-        let paths = [
-            "/System/Library/Frameworks/MediaAccessibility.framework/MediaAccessibility",
-            "/System/Library/Frameworks/MediaAccessibility.framework/Versions/A/MediaAccessibility"
-        ]
-        for path in paths {
-            if let handle = dlopen(path, RTLD_NOW), let symbol = dlsym(handle, name) {
-                return cast(symbol)
-            }
-        }
-        return nil
     }
+    return nil
 }
 
 // MARK: - Backdrop overlay (CABackdropLayer + CAFilter)
@@ -243,19 +368,30 @@ private final class OverlayController {
 
     private var windows: [NSWindow] = []
     private var screenObserver: NSObjectProtocol?
-    private var currentTint: GrayscaleTint = .neutral
 
-    func show(tint: GrayscaleTint) {
-        currentTint = tint
+    var isShowing: Bool {
+        !windows.isEmpty
+    }
+
+    /// Returns false, without showing anything, when the private classes the
+    /// overlay depends on are missing. A blank overlay that silently fails to
+    /// desaturate would be worse than an honest "unavailable".
+    func show() -> Bool {
+        guard
+            NSClassFromString("CABackdropLayer") is CALayer.Type,
+            CAFilterFactory.makeDesaturate() != nil
+        else {
+            return false
+        }
         if windows.isEmpty {
             buildWindows()
             startObservingScreens()
         } else {
-            applyTint(tint)
             for window in windows {
                 window.orderFrontRegardless()
             }
         }
+        return true
     }
 
     func hide() {
@@ -321,13 +457,6 @@ private final class OverlayController {
             window.orderFrontRegardless()
             return window
         }
-        applyTint(currentTint)
-    }
-
-    private func applyTint(_ tint: GrayscaleTint) {
-        for window in windows {
-            (window.contentView as? BackdropFilterView)?.apply(tint: tint)
-        }
     }
 }
 
@@ -341,7 +470,6 @@ private final class BackdropFilterView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         setupBackdrop()
-        apply(tint: .neutral)
     }
 
     @available(*, unavailable)
@@ -355,7 +483,6 @@ private final class BackdropFilterView: NSView {
     }
 
     private func setupBackdrop() {
-        wantsLayer = true
         guard let backdropClass = NSClassFromString("CABackdropLayer") as? CALayer.Type else {
             return
         }
@@ -372,42 +499,31 @@ private final class BackdropFilterView: NSView {
             backdrop.setValue(samplingScale, forKey: "scale")
         }
         backdrop.contentsScale = samplingScale
+        if let desaturate = CAFilterFactory.makeDesaturate() {
+            backdrop.filters = [desaturate]
+        }
         layer?.addSublayer(backdrop)
         backdropLayer = backdrop
-    }
-
-    func apply(tint: GrayscaleTint) {
-        guard let backdropLayer else { return }
-        backdropLayer.filters = CAFilterFactory.filters(for: tint)
     }
 }
 
 /// Thin wrapper around private `CAFilter`.
 private enum CAFilterFactory {
-    static func filters(for tint: GrayscaleTint) -> [Any]? {
-        switch tint {
-        case .neutral, .silver, .warm:
-            // Desaturate the backdrop completely. Warm/silver character still
-            // comes from the per-channel gamma curve applied underneath.
-            if let saturate = makeFilter(type: "colorSaturate") {
-                saturate.setValue(0.0, forKey: "inputAmount")
-                return [saturate]
-            }
-            return nil
-        }
-    }
-
-    private static func makeFilter(type: String) -> NSObject? {
+    static func makeDesaturate() -> NSObject? {
         guard
             let filterClass = NSClassFromString("CAFilter") as? NSObject.Type
         else {
             return nil
         }
         let selector = NSSelectorFromString("filterWithType:")
-        guard filterClass.responds(to: selector) else {
+        guard
+            filterClass.responds(to: selector),
+            let filter = filterClass.perform(selector, with: "colorSaturate")?.takeUnretainedValue() as? NSObject
+        else {
             return nil
         }
-        return filterClass.perform(selector, with: type)?.takeUnretainedValue() as? NSObject
+        filter.setValue(0.0, forKey: "inputAmount")
+        return filter
     }
 }
 

@@ -8,7 +8,6 @@ enum PresetVisuals {
         case .naturalPunch: "sun.max.fill"
         case .crisp: "target"
         case .deepContrast: "rhombus.fill"
-        case .openAir: "wind"
         case .softClarity: "cloud.sun.fill"
         case .brightRoom: "sunrise.fill"
         case .evening: "sunset.fill"
@@ -26,13 +25,10 @@ enum PresetVisuals {
         case .nordic: "mountain.2.fill"
         case .lowLightLift: "lightbulb.max.fill"
         case .washedOutFix: "drop.degreesign.fill"
-        case .shadowDetail: "circle.inset.filled"
-        case .cinemaNeutral: "film"
         case .warmPrint: "flame.fill"
         case .coolPrint: "snowflake"
         case .matte: "rectangle.dashed"
         case .densePrint: "square.fill.on.square.fill"
-        case .goldenHour: "sun.horizon.fill"
         case .blueHour: "moon.stars.fill"
         case .velvetNight: "sparkles"
         case .sunwash: "sun.haze.fill"
@@ -46,18 +42,28 @@ enum PresetVisuals {
 
     static func symbolName(for category: PresetCategory) -> String {
         switch category {
-        case .essentials: "slider.horizontal.3"
-        case .signature: "star.fill"
-        case .cinema: "film"
-        case .correction: "wand.and.stars"
+        case .everyday: "sun.max"
+        case .night: "moon.stars"
+        case .film: "film"
+        case .cinema: "theatermasks"
         case .mono: "circle.lefthalf.filled"
         }
     }
 
     /// The shadow → highlight character of a grade, measured by pushing a neutral
-    /// ramp through the real transfer curve. Deriving this rather than hand-picking
-    /// gradient stops means the swatch cannot drift from what the preset does.
+    /// ramp through the real transfer curve rather than hand-picked. It is an
+    /// illustration: the real screen also has its own profile underneath, and
+    /// the swatch itself is seen through whatever look is active.
     static func toneStops(for preset: ColorPreset) -> [Color] {
+        toneStopCache[preset] ?? []
+    }
+
+    /// Computed once; the panel redraws on every hover and scroll.
+    private static let toneStopCache: [ColorPreset: [Color]] = Dictionary(
+        uniqueKeysWithValues: ColorPreset.allCases.map { ($0, computeToneStops(for: $0)) }
+    )
+
+    private static func computeToneStops(for preset: ColorPreset) -> [Color] {
         let ramp: [Float] = [0.08, 0.30, 0.52, 0.74, 0.94]
 
         guard
@@ -88,7 +94,6 @@ enum PresetVisuals {
         case .naturalPunch: Color(red: 0.95, green: 0.78, blue: 0.42)
         case .crisp: Color(white: 0.85)
         case .deepContrast: Color(white: 0.45)
-        case .openAir: Color(red: 0.68, green: 0.82, blue: 0.80)
         case .softClarity: Color(red: 0.82, green: 0.80, blue: 0.74)
         case .brightRoom: Color(red: 1.0, green: 0.88, blue: 0.45)
         case .evening: Color(red: 0.62, green: 0.58, blue: 0.80)
@@ -105,13 +110,10 @@ enum PresetVisuals {
         case .nordic: Color(red: 0.62, green: 0.82, blue: 0.94)
         case .lowLightLift: Color(red: 0.98, green: 0.86, blue: 0.45)
         case .washedOutFix: Color(red: 0.86, green: 0.62, blue: 0.38)
-        case .shadowDetail: Color(red: 0.68, green: 0.58, blue: 0.80)
-        case .cinemaNeutral: Color(red: 0.86, green: 0.74, blue: 0.48)
         case .warmPrint: Color(red: 0.96, green: 0.62, blue: 0.32)
         case .coolPrint: Color(red: 0.42, green: 0.68, blue: 0.92)
         case .matte: Color(red: 0.70, green: 0.68, blue: 0.62)
         case .densePrint: Color(red: 0.78, green: 0.52, blue: 0.32)
-        case .goldenHour: Color(red: 1.0, green: 0.68, blue: 0.30)
         case .blueHour: Color(red: 0.38, green: 0.62, blue: 1.0)
         case .velvetNight: Color(red: 0.58, green: 0.60, blue: 0.94)
         case .sunwash: Color(red: 0.90, green: 0.74, blue: 0.48)
@@ -125,22 +127,11 @@ enum PresetVisuals {
 }
 
 extension ColorPreset {
-    var compactName: String {
-        switch self {
-        case .dim: "Dim"
-        case .deepDim: "Deep Dim"
-        case .ember: "Ember"
-        default: displayName
-        }
-    }
-
+    /// The output level of looks that dim the screen — the most useful fact on
+    /// their card.
     var outputBadge: String? {
-        switch self {
-        case .evening: "78%"
-        case .dim: "80%"
-        case .deepDim: "60%"
-        case .ember: "82%"
-        default: nil
-        }
+        let level = parameters.outputLevel
+        guard category == .night, level < 0.99 else { return nil }
+        return "\(Int((level * 100).rounded()))%"
     }
 }

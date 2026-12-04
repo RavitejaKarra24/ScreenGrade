@@ -1,18 +1,18 @@
 import Foundation
 
 public enum PresetCategory: String, CaseIterable, Sendable {
-    case essentials
-    case signature
+    case everyday
+    case night
+    case film
     case cinema
-    case correction
     case mono
 
     public var title: String {
         switch self {
-        case .essentials: "Essentials"
-        case .signature: "Signature"
-        case .cinema: "Cinema"
-        case .correction: "Video Correction"
+        case .everyday: "Everyday"
+        case .night: "Night"
+        case .film: "Film Looks"
+        case .cinema: "Cinema Tones"
         case .mono: "Black & White"
         }
     }
@@ -20,47 +20,51 @@ public enum PresetCategory: String, CaseIterable, Sendable {
     /// Looks whose job is accuracy, not character. These stay near the panel's
     /// calibrated white point; the expressive categories are free to leave it.
     public var isRestrained: Bool {
-        self == .essentials || self == .correction
+        self == .everyday
     }
 }
 
+/// Raw values are persisted (remembered look, favourites, per-look strength),
+/// so a case is never renamed — only added or removed.
 public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
     case neutral
+
+    // Everyday — a contrast ladder first, then the situational fixes.
     case naturalPunch
     case crisp
+    case washedOutFix
     case deepContrast
-    case openAir
     case softClarity
     case brightRoom
+    case lowLightLift
+
+    // Night
     case evening
     case dim
     case deepDim
+    case ember
+    case moonlight
 
+    // Film looks
     case blockbuster
     case bleachBypass
     case fadedFilm
     case crossProcess
     case chrome
     case threeStrip
-    case moonlight
-    case ember
     case vintageReel
     case nordic
 
-    case lowLightLift
-    case washedOutFix
-    case shadowDetail
-
-    case cinemaNeutral
+    // Cinema tones
     case warmPrint
     case coolPrint
-    case matte
     case densePrint
-    case goldenHour
+    case matte
     case blueHour
     case velvetNight
     case sunwash
 
+    // Black & white
     case mono
     case noir
     case silverScreen
@@ -69,66 +73,55 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
 
     public var category: PresetCategory {
         switch self {
-        case .neutral, .naturalPunch, .crisp, .deepContrast, .openAir,
-             .softClarity, .brightRoom, .evening, .dim, .deepDim:
-            .essentials
+        case .neutral, .naturalPunch, .crisp, .washedOutFix, .deepContrast,
+             .softClarity, .brightRoom, .lowLightLift:
+            .everyday
+        case .evening, .dim, .deepDim, .ember, .moonlight:
+            .night
         case .blockbuster, .bleachBypass, .fadedFilm, .crossProcess, .chrome,
-             .threeStrip, .moonlight, .ember, .vintageReel, .nordic:
-            .signature
-        case .lowLightLift, .washedOutFix, .shadowDetail:
-            .correction
-        case .cinemaNeutral, .warmPrint, .coolPrint, .matte, .densePrint,
-             .goldenHour, .blueHour, .velvetNight, .sunwash:
+             .threeStrip, .vintageReel, .nordic:
+            .film
+        case .warmPrint, .coolPrint, .densePrint, .matte, .blueHour,
+             .velvetNight, .sunwash:
             .cinema
         case .mono, .noir, .silverScreen, .paperPrint, .highKey:
             .mono
         }
     }
 
-    /// True mono looks also enable the system grayscale transform.
+    /// Black & white looks also turn on the system grayscale filter. A 1D
+    /// per-channel curve cannot desaturate on its own.
     public var forcesGrayscale: Bool {
         category == .mono
     }
 
-    public var grayscaleTint: GrayscaleTint {
-        switch self {
-        case .paperPrint: .warm
-        case .silverScreen: .silver
-        default: .neutral
-        }
-    }
-
     public var displayName: String {
         switch self {
-        case .neutral: "Neutral"
+        case .neutral: "Off"
         case .naturalPunch: "Natural Punch"
         case .crisp: "Crisp"
+        case .washedOutFix: "Washed-Out Fix"
         case .deepContrast: "Deep Contrast"
-        case .openAir: "Open Air"
         case .softClarity: "Soft Clarity"
         case .brightRoom: "Bright Room"
-        case .evening: "Evening — 78%"
-        case .dim: "Dim — 80%"
-        case .deepDim: "Deep Dim — 60%"
+        case .lowLightLift: "Low-Light Lift"
+        case .evening: "Evening"
+        case .dim: "Dim"
+        case .deepDim: "Deep Dim"
+        case .ember: "Ember"
+        case .moonlight: "Moonlight"
         case .blockbuster: "Blockbuster"
         case .bleachBypass: "Bleach Bypass"
         case .fadedFilm: "Faded Film"
         case .crossProcess: "Cross Process"
         case .chrome: "Chrome"
         case .threeStrip: "Three-Strip"
-        case .moonlight: "Moonlight"
-        case .ember: "Ember — 82%"
         case .vintageReel: "Vintage Reel"
         case .nordic: "Nordic"
-        case .lowLightLift: "Low-Light Lift"
-        case .washedOutFix: "Washed-Out Fix"
-        case .shadowDetail: "Shadow Detail"
-        case .cinemaNeutral: "Cinema Neutral"
         case .warmPrint: "Warm Print"
         case .coolPrint: "Cool Print"
-        case .matte: "Matte"
         case .densePrint: "Dense Print"
-        case .goldenHour: "Golden Hour"
+        case .matte: "Matte"
         case .blueHour: "Blue Hour"
         case .velvetNight: "Velvet Night"
         case .sunwash: "Sunwash"
@@ -140,45 +133,42 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// What the look does for you, not how it does it.
     public var summary: String {
         switch self {
-        case .neutral: "Restore the display’s original calibration"
-        case .naturalPunch: "A restrained contrast boost for everyday video"
-        case .crisp: "The everyday sweet spot between Natural Punch and Washed-Out Fix"
-        case .deepContrast: "Maximum clean density for flat sources — still no cast"
-        case .openAir: "Open midtones and gentle highlight roll-off — never flat"
-        case .softClarity: "A gentle midtone lift with mild contrast for relaxed viewing"
-        case .brightRoom: "Fight daylight glare with open mids and firm contrast"
-        case .evening: "Night-time contrast that keeps its punch at lower output"
-        case .dim: "Moderately lower the entire display output"
-        case .deepDim: "Strong dimming for a dark room"
-        case .blockbuster: "Teal shadows against warm skin — the modern trailer look"
-        case .bleachBypass: "Silver, hard, and stripped back — retained-silver contrast"
-        case .fadedFilm: "Milky blue shadows and cream highlights, like aged stock"
-        case .crossProcess: "Cyan shadows and acid highlights from a deliberate mis-develop"
-        case .chrome: "Punchy transparency film — deep blues, snapping highlights"
-        case .threeStrip: "Saturated primaries and inky separation from early color"
-        case .moonlight: "Cool, dim, and open — night without losing the picture"
-        case .ember: "Deep amber warmth for late reading; far past Night Shift"
-        case .vintageReel: "Sun-bleached seventies print with warm, lifted blacks"
-        case .nordic: "Cool daylight, clean whites, and calm restrained contrast"
-        case .lowLightLift: "Reveal low-light detail while protecting bright sources"
-        case .washedOutFix: "Restore contrast and midtone depth"
-        case .shadowDetail: "Ground the image while keeping detail in the near blacks"
-        case .cinemaNeutral: "Balanced film curve — clean, no cast"
-        case .warmPrint: "Quiet cream warmth with soft highlight roll-off"
-        case .coolPrint: "Clean steel-cool grade for daylight and night"
-        case .matte: "Lifted toe, softer contrast, modern matte finish"
-        case .densePrint: "Richer midtones and deeper print density"
-        case .goldenHour: "Honeyed highlights and rich, late-afternoon depth"
-        case .blueHour: "Cobalt shadows and a quiet, luminous night sky"
-        case .velvetNight: "Open night detail with cool shadows and velvet blacks"
-        case .sunwash: "Faded sun, warm whites, and an archival print finish"
-        case .mono: "True grayscale with a clean, modern curve"
-        case .noir: "True grayscale — crushed blacks, hard contrast"
-        case .silverScreen: "True grayscale — classic studio silver look"
-        case .paperPrint: "True grayscale with warm paper / sepia tint"
-        case .highKey: "True grayscale — airy whites and delicate shadow separation"
+        case .neutral: "Your screen’s own colours, untouched"
+        case .naturalPunch: "A light contrast boost — everyday video and photos look a little richer"
+        case .crisp: "A step up from Natural Punch — text feels anchored, video more solid"
+        case .washedOutFix: "Brings back depth when video or the screen looks grey and flat"
+        case .deepContrast: "The strongest clean contrast, for very flat video — no colour cast"
+        case .softClarity: "Easier on the eyes for long sessions — softer shadows, calmer whites"
+        case .brightRoom: "For sunny rooms — opens up the middle tones so things stay readable"
+        case .lowLightLift: "Makes dark video easier to see without blowing out bright parts"
+        case .evening: "Dimmer for the evening, but keeps its contrast so it doesn’t look washed out"
+        case .dim: "Turns the whole screen down a little"
+        case .deepDim: "Much darker, for a dark room"
+        case .ember: "Very warm and dim for late-night reading — much further than Night Shift"
+        case .moonlight: "Dim and cool for night viewing, without losing the picture"
+        case .blockbuster: "Cool shadows and warm skin, like a modern movie trailer"
+        case .bleachBypass: "Hard, gritty, and slightly drained of colour — good for games and action"
+        case .fadedFilm: "Soft, faded colour with bluish shadows, like old film"
+        case .crossProcess: "Bold, strange colour — cyan shadows and acid-yellow highlights"
+        case .chrome: "Punchy and vivid, with deep blues and bright highlights"
+        case .threeStrip: "Strong reds against cyan, like very early colour films"
+        case .vintageReel: "Warm, sun-faded seventies look with soft blacks"
+        case .nordic: "Cool, clean daylight with calm contrast"
+        case .warmPrint: "A gentle cream warmth with soft highlights"
+        case .coolPrint: "A clean, slightly cool look"
+        case .densePrint: "Richer, deeper middle tones with a hint of warmth"
+        case .matte: "Lifted blacks and soft contrast for a modern matte finish"
+        case .blueHour: "Blue-tinted shadows for a calm, evening feel"
+        case .velvetNight: "More shadow detail at night, with a cool tone"
+        case .sunwash: "Faded, warm, and soft, like a print left in the sun"
+        case .mono: "Black & white with clean, natural contrast"
+        case .noir: "Black & white with deep blacks and hard contrast"
+        case .silverScreen: "Black & white with silvery blacks and soft, bright whites"
+        case .paperPrint: "Soft, faded black & white, like an old photo print"
+        case .highKey: "Bright, airy black & white with gentle shadows"
         }
     }
 
@@ -187,7 +177,7 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         case .neutral:
             .identity
 
-        // MARK: Essentials
+        // MARK: Everyday
         //
         // The M4 MacBook Air's calibrated P3 IPS panel rewards tonal shaping, not
         // large color shifts. These curves preserve the native white point and
@@ -215,22 +205,17 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 shadowAdjustment: -0.01,
                 highlightAdjustment: -0.025
             )
-        case .openAir:
-            // Brighter mids and a calm shoulder, while retaining enough contrast to feel dimensional.
-            LUTParameters(
-                gamma: 0.975,
-                contrast: 0.08,
-                shadowAdjustment: 0.018,
-                highlightAdjustment: -0.035
-            )
         case .softClarity:
-            // For long sessions: the toe opens so dark UI recedes less harshly,
-            // while a mild S keeps the image from reading as merely dimmed.
+            // For long sessions: the toe opens so dark UI recedes less harshly and
+            // the shoulder rolls whites back, while a mild S keeps the image from
+            // reading as merely dimmed. (Absorbs the old Open Air, which sat
+            // 1.5/255 away from this and 1.3/255 away from no grade at all.)
             LUTParameters(
-                gamma: 0.97,
-                contrast: 0.10,
-                shadowAdjustment: 0.018,
-                highlightAdjustment: -0.03
+                gamma: 0.95,
+                contrast: 0.06,
+                blackLift: 0.006,
+                shadowAdjustment: 0.03,
+                highlightAdjustment: -0.05
             )
         case .brightRoom:
             // Daylight washes an LCD out from both ends: glare flattens blacks and
@@ -258,7 +243,7 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
         case .deepDim:
             LUTParameters(gamma: 1.04, contrast: 0.05, outputLevel: 0.60)
 
-        // MARK: Signature
+        // MARK: Film looks (plus Moonlight and Ember, which live under Night)
         //
         // These looks use the full engine: per-channel gamma and contrast, a
         // shifted contrast pivot, per-channel black lift, and three-way tinting.
@@ -418,7 +403,7 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 highlightTint: RGBAdjustment(red: -0.006, green: 0.002, blue: 0.006)
             )
 
-        // MARK: Video correction
+        // MARK: Everyday — situational fixes
         case .lowLightLift:
             // Lift the toe for an IPS panel without washing its native black floor into grey.
             LUTParameters(
@@ -435,25 +420,8 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 shadowAdjustment: -0.01,
                 highlightAdjustment: -0.02
             )
-        case .shadowDetail:
-            // A grounded toe with separation below middle grey — depth without crushed information.
-            LUTParameters(
-                gamma: 1.01,
-                contrast: 0.26,
-                blackLift: 0.003,
-                shadowAdjustment: 0.024,
-                highlightAdjustment: -0.02
-            )
 
-        // MARK: Cinema
-        case .cinemaNeutral:
-            // Clean projection curve — density and roll-off, no white-balance shift.
-            LUTParameters(
-                gamma: 1.02,
-                contrast: 0.22,
-                shadowAdjustment: -0.01,
-                highlightAdjustment: -0.025
-            )
+        // MARK: Cinema tones
         case .warmPrint:
             // Theatrical cream, not orange. The calibrated P3 white point gets only a 3% trim.
             LUTParameters(
@@ -477,13 +445,14 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 highlightTint: RGBAdjustment(red: -0.003, green: 0.001, blue: 0.004)
             )
         case .matte:
-            // A small toe lift is enough on IPS; more would amplify the panel's native glow.
+            // A real matte finish: the toe lifts far enough to read as a choice,
+            // not a mistake, and the shoulder rolls whites back to meet it.
             LUTParameters(
                 gamma: 1.0,
-                contrast: 0.10,
-                blackLift: 0.008,
-                shadowAdjustment: 0.012,
-                highlightAdjustment: -0.035
+                contrast: 0.12,
+                blackLift: 0.03,
+                shadowAdjustment: 0.01,
+                highlightAdjustment: -0.05
             )
         case .densePrint:
             // Heavier midtone density, whisper of warmth, controlled highlights.
@@ -493,17 +462,6 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 channelGains: RGBAdjustment(red: 1.0, green: 0.995, blue: 0.98),
                 shadowAdjustment: -0.018,
                 highlightAdjustment: -0.03
-            )
-        case .goldenHour:
-            // Late afternoon warmth, restrained to protect the Air's accurate neutral highlights.
-            LUTParameters(
-                gamma: 1.0,
-                contrast: 0.22,
-                channelGains: RGBAdjustment(red: 1.0, green: 0.992, blue: 0.975),
-                shadowAdjustment: -0.006,
-                highlightAdjustment: -0.03,
-                shadowTint: RGBAdjustment(red: 0.004, green: 0.001, blue: -0.005),
-                highlightTint: RGBAdjustment(red: 0.006, green: 0.002, blue: -0.007)
             )
         case .blueHour:
             // Blue in the shadows, not on every pixel — skin and neutral highlights stay believable.
@@ -557,13 +515,15 @@ public enum ColorPreset: String, CaseIterable, Hashable, Sendable {
                 highlightAdjustment: -0.04
             )
         case .silverScreen:
+            // Silver-screen projection: a lifted, silvery toe and a soft shoulder
+            // under a firmer S than Mono, so it separates from Mono in tone alone.
             LUTParameters(
-                gamma: 1.01,
-                contrast: 0.26,
+                gamma: 0.97,
+                contrast: 0.32,
+                contrastPivot: 0.47,
                 channelGains: RGBAdjustment(red: 0.985, green: 0.995, blue: 1),
-                blackLift: 0.008,
-                shadowAdjustment: -0.006,
-                highlightAdjustment: -0.035,
+                blackLift: 0.025,
+                highlightAdjustment: -0.06,
                 highlightTint: RGBAdjustment(red: -0.004, green: 0.002, blue: 0.006)
             )
         case .paperPrint:

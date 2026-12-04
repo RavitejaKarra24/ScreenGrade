@@ -1,97 +1,217 @@
-import SwiftUI
 import ScreenGradeCore
+import SwiftUI
+
+// This file deliberately uses no `@State`, `@Environment`, or `#Preview`.
+// Those are macros implemented in Xcode's SwiftUI plugin, which the free
+// Command Line Tools do not ship. Panel state lives on `GradeSession` instead.
 
 struct GradePopoverView: View {
-    @Bindable var session: GradeSession
+    let session: GradeSession
     var onRequestClose: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().opacity(0.55)
-            scrollBody
-            Divider().opacity(0.55)
+            if session.isGrading {
+                controls
+            }
+            banner
+            Divider()
+            looks
+            Divider()
             footer
         }
-        .frame(width: 340, height: 560)
-        .background(PopoverBackground())
-        .overlay {
-            if let message = session.errorMessage {
-                errorBanner(message)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.snappy(duration: 0.22), value: session.errorMessage)
-        .animation(.snappy(duration: 0.22), value: session.activePreset)
-        .preferredColorScheme(.dark)
+        .frame(width: 340, height: session.panelHeight)
         .onExitCommand(perform: onRequestClose)
     }
+
+    // MARK: - Header
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(PresetVisuals.accent(for: session.activePreset).opacity(0.22))
-                    .frame(width: 36, height: 36)
-                Image(systemName: "camera.filters")
+                    .fill(PresetVisuals.accent(for: session.selection).opacity(0.28))
+                    .frame(width: 34, height: 34)
+                Image(systemName: headerSymbol)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(PresetVisuals.accent(for: session.activePreset))
+                    .foregroundStyle(.primary)
             }
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("ScreenGrade")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.primary.opacity(0.92))
-
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(session.isGrading ? PresetVisuals.accent(for: session.activePreset) : Color.secondary.opacity(0.45))
-                        .frame(width: 6, height: 6)
-                    Text(session.activePreset.compactName)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                    Text("·")
-                        .foregroundStyle(.tertiary)
-                    Text(session.activePreset.category.title)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
+                Text(session.statusLine)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            .accessibilityElement(children: .combine)
 
             Spacer(minLength: 8)
 
-            Button {
-                session.reset()
-            } label: {
-                Text("Neutral")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(session.isGrading ? Color.white.opacity(0.12) : Color.white.opacity(0.05))
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(session.isGrading ? 0.16 : 0.08), lineWidth: 1)
-                    )
+            if session.isGrading {
+                Button("Turn Off") {
+                    session.turnOff()
+                }
+                .controlSize(.small)
+                .help("Go back to your screen’s own colours")
             }
-            .buttonStyle(.plain)
-            .disabled(!session.isGrading)
-            .opacity(session.isGrading ? 1 : 0.45)
-            .help("Restore the display’s original calibration")
         }
         .padding(.horizontal, 14)
         .padding(.top, 14)
+        .padding(.bottom, 10)
+    }
+
+    private var headerSymbol: String {
+        if session.isPaused || session.isComparing { return "pause.fill" }
+        if session.needsAttention { return "exclamationmark.triangle.fill" }
+        return session.isGrading ? PresetVisuals.symbolName(for: session.selection) : "camera.filters"
+    }
+
+    // MARK: - Strength, compare, pause
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Strength")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(Int((session.strength * 100).rounded()))%")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(
+                value: Binding(
+                    get: { Double(session.strength) },
+                    set: { session.setStrength(Float($0)) }
+                ),
+                in: 0...1
+            )
+            .controlSize(.small)
+            .disabled(session.isPaused)
+            .accessibilityLabel("Strength of \(session.selection.displayName)")
+            .accessibilityValue("\(Int((session.strength * 100).rounded())) percent")
+
+            HStack(spacing: 8) {
+                compareButton
+                Button(session.isPaused ? "Resume" : "Pause") {
+                    session.togglePause()
+                }
+                .controlSize(.small)
+                .help(session.isPaused ? "Bring the look back" : "Show your screen’s own colours until you resume")
+
+                if !session.isPaused {
+                    Button("1 Hour") {
+                        session.pause(for: 3_600)
+                    }
+                    .controlSize(.small)
+                    .help("Pause for an hour, then bring the look back by itself")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 14)
         .padding(.bottom, 12)
     }
 
-    private var scrollBody: some View {
-        ScrollView(.vertical, showsIndicators: true) {
+    /// Press and hold to see the screen without the look; release to bring it back.
+    private var compareButton: some View {
+        Text(session.isComparing ? "Comparing…" : "Hold to Compare")
+            .font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(session.isComparing ? 0.18 : 0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+            )
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in session.beginCompare() }
+                    .onEnded { _ in session.endCompare() }
+            )
+            .opacity(session.isPaused ? 0.4 : 1)
+            .allowsHitTesting(!session.isPaused)
+            .help("Hold to see your screen without the look")
+            .accessibilityElement()
+            .accessibilityLabel(session.isComparing ? "Stop comparing" : "Compare with your screen’s own colours")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                session.isComparing ? session.endCompare() : session.beginCompare()
+            }
+    }
+
+    // MARK: - Banner (never covers the controls or Quit)
+
+    @ViewBuilder
+    private var banner: some View {
+        if let preset = session.pendingMonoPreset {
+            BannerView(
+                symbol: "circle.lefthalf.filled",
+                title: "Turn on black & white?",
+                message: "\(preset.displayName) switches on the macOS Color Filter for all your screens. ScreenGrade puts your setting back when you turn the look off or quit — and the next time it opens if it was ever force-quit. You can also turn it off in System Settings → Accessibility → Display.",
+                primary: BannerButton("Turn On") { session.confirmMono() },
+                secondary: BannerButton("Cancel") { session.cancelMono() }
+            )
+        } else if case let .overridden(reason) = session.status {
+            switch reason {
+            case .anotherApp:
+                BannerView(
+                    symbol: "arrow.triangle.2.circlepath",
+                    title: "Another app changed your screen colours",
+                    message: "ScreenGrade stepped back instead of fighting it. Apps like f.lux, Lunar, or BetterDisplay can do this.",
+                    primary: BannerButton("Re-apply") { session.retry() },
+                    secondary: BannerButton("Turn Off") { session.turnOff() }
+                )
+            case .grayscaleTurnedOff:
+                BannerView(
+                    symbol: "circle.lefthalf.filled",
+                    title: "Black & white was turned off",
+                    message: "The Color Filter was switched off outside ScreenGrade, so the look is only partly showing.",
+                    primary: BannerButton("Turn Back On") { session.retry() },
+                    secondary: BannerButton("Turn Off") { session.turnOff() }
+                )
+            }
+        } else if case let .unavailable(error) = session.status {
+            BannerView(
+                symbol: "exclamationmark.triangle.fill",
+                title: "Can’t change this screen",
+                message: error.errorDescription ?? "",
+                primary: BannerButton("Try Again") { session.retry() },
+                secondary: session.isGrading ? BannerButton("Turn Off") { session.turnOff() } : nil
+            )
+        } else if let message = session.errorMessage {
+            BannerView(
+                symbol: "exclamationmark.triangle.fill",
+                title: "That didn’t work",
+                message: message,
+                primary: nil,
+                secondary: BannerButton("Dismiss") { session.dismissError() }
+            )
+        }
+    }
+
+    // MARK: - Looks
+
+    private var looks: some View {
+        ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 18) {
+                if !session.favorites.isEmpty {
+                    section(title: "Favourites", symbol: "star.fill", presets: session.favorites)
+                }
                 ForEach(PresetCategory.allCases, id: \.self) { category in
-                    categorySection(category)
+                    section(
+                        title: category.title,
+                        symbol: PresetVisuals.symbolName(for: category),
+                        presets: ColorPreset.allCases.filter { $0.category == category && $0 != .neutral }
+                    )
                 }
             }
             .padding(.horizontal, 12)
@@ -99,92 +219,128 @@ struct GradePopoverView: View {
         }
     }
 
-    private func categorySection(_ category: PresetCategory) -> some View {
-        let presets = ColorPreset.allCases.filter { $0.category == category }
-
-        return VStack(alignment: .leading, spacing: 8) {
+    private func section(title: String, symbol: String, presets: [ColorPreset]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: PresetVisuals.symbolName(for: category))
+                Image(systemName: symbol)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(category.title.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
+                Text(title.uppercased())
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .tracking(0.6)
             }
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 4)
+            .accessibilityAddTraits(.isHeader)
 
             VStack(spacing: 6) {
                 ForEach(presets, id: \.self) { preset in
                     LookCard(
                         preset: preset,
-                        isActive: session.activePreset == preset
-                    ) {
-                        session.apply(preset)
-                    }
+                        isActive: session.selection == preset,
+                        isHovered: session.hoveredPreset == preset,
+                        isFavorite: session.isFavorite(preset),
+                        reduceMotion: session.reduceMotion,
+                        onSelect: { session.select(preset) },
+                        onToggleFavorite: { session.toggleFavorite(preset) },
+                        onHover: { hovering in
+                            if hovering {
+                                session.hoveredPreset = preset
+                            } else if session.hoveredPreset == preset {
+                                session.hoveredPreset = nil
+                            }
+                        }
+                    )
                 }
             }
         }
     }
 
+    // MARK: - Footer
+
     private var footer: some View {
-        HStack(spacing: 10) {
-            Text(session.isGrading ? "Grade live on main display" : "Display at native calibration")
-                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.scopeLine)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("Works offline · nothing leaves your Mac")
+            }
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(.secondary)
 
             Spacer(minLength: 8)
 
             Button("Quit") {
                 session.quit()
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .foregroundStyle(.secondary)
-            .help("Quit ScreenGrade and restore Neutral")
+            .controlSize(.small)
+            .help("Quit ScreenGrade and hand your screen back to macOS")
             .keyboardShortcut("q", modifiers: .command)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
     }
+}
 
-    private func errorBanner(_ message: String) -> some View {
-        VStack {
-            Spacer()
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Couldn’t apply look")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+// MARK: - Banner
+
+private struct BannerButton {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+}
+
+private struct BannerView: View {
+    let symbol: String
+    let title: String
+    let message: String
+    let primary: BannerButton?
+    let secondary: BannerButton?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: symbol)
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
                     Text(message)
-                        .font(.system(size: 11, weight: .regular, design: .rounded))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 0)
-                Button {
-                    session.dismissError()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
             }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.black.opacity(0.82))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                    )
-            )
-            .padding(12)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if let secondary {
+                    Button(secondary.title, action: secondary.action)
+                        .controlSize(.small)
+                }
+                if let primary {
+                    Button(primary.title, action: primary.action)
+                        .controlSize(.small)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
         }
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -193,45 +349,44 @@ struct GradePopoverView: View {
 private struct LookCard: View {
     let preset: ColorPreset
     let isActive: Bool
-    let action: () -> Void
-
-    @State private var isHovered = false
+    let isHovered: Bool
+    let isFavorite: Bool
+    let reduceMotion: Bool
+    let onSelect: () -> Void
+    let onToggleFavorite: () -> Void
+    let onHover: (Bool) -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(action: onSelect) {
             HStack(spacing: 12) {
                 ToneStrip(preset: preset, isActive: isActive)
                     .frame(width: 52, height: 40)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(preset.compactName)
-                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.primary.opacity(0.95))
+                        Text(preset.displayName)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
                             .lineLimit(1)
 
                         if let badge = preset.outputBadge {
                             Text(badge)
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
                                 .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(Color.white.opacity(0.08))
-                                )
+                                .padding(.vertical, 1)
+                                .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.08)))
                                 .foregroundStyle(.secondary)
                         }
 
                         if preset.forcesGrayscale {
                             Image(systemName: "circle.lefthalf.filled")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
-                                .help("True grayscale")
+                                .help("Uses the macOS black & white Color Filter")
                         }
                     }
 
                     Text(preset.summary)
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .font(.system(size: 11, weight: .regular))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -240,64 +395,62 @@ private struct LookCard: View {
 
                 Spacer(minLength: 4)
 
+                // Room for the favourite star overlaid below.
+                Color.clear.frame(width: 18, height: 18)
+
                 ZStack {
                     if isActive {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(PresetVisuals.accent(for: preset))
-                            .transition(.scale.combined(with: .opacity))
+                            .foregroundStyle(Color.accentColor)
                     } else {
                         Image(systemName: PresetVisuals.symbolName(for: preset))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.tertiary)
-                            .frame(width: 16, height: 16)
                     }
                 }
                 .frame(width: 18, height: 18)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
-            .background(cardBackground)
-            .overlay(cardBorder)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .shadow(
-                color: isActive
-                    ? PresetVisuals.accent(for: preset).opacity(0.18)
-                    : .clear,
-                radius: isActive ? 10 : 0,
-                y: isActive ? 2 : 0
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isActive ? Color.accentColor.opacity(0.14) : Color.primary.opacity(isHovered ? 0.08 : 0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isActive ? Color.accentColor.opacity(0.6) : Color.primary.opacity(isHovered ? 0.14 : 0.07),
+                        lineWidth: isActive ? 1.2 : 1
+                    )
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
-                isHovered = hovering
+        .overlay(alignment: .trailing) {
+            if isFavorite || isHovered {
+                Button(action: onToggleFavorite) {
+                    Image(systemName: isFavorite ? "star.fill" : "star")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isFavorite ? Color.yellow : Color.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 38)
+                .help(isFavorite ? "Remove from Favourites" : "Add to Favourites")
+                .accessibilityLabel(isFavorite ? "Remove \(preset.displayName) from Favourites" : "Add \(preset.displayName) to Favourites")
             }
         }
-        .accessibilityLabel(preset.compactName)
-        .accessibilityValue(isActive ? "Selected" : preset.summary)
+        .onHover(perform: onHover)
+        .contextMenu {
+            Button(isFavorite ? "Remove from Favourites" : "Add to Favourites", action: onToggleFavorite)
+        }
+        .accessibilityLabel(preset.displayName)
+        .accessibilityValue(isActive ? "Selected. \(preset.summary)" : preset.summary)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .animation(.snappy(duration: 0.22), value: isActive)
-    }
-
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(
-                isActive
-                    ? PresetVisuals.accent(for: preset).opacity(0.14)
-                    : Color.white.opacity(isHovered ? 0.07 : 0.035)
-            )
-    }
-
-    private var cardBorder: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(
-                isActive
-                    ? PresetVisuals.accent(for: preset).opacity(0.55)
-                    : Color.white.opacity(isHovered ? 0.12 : 0.06),
-                lineWidth: isActive ? 1.2 : 1
-            )
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isActive)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
     }
 }
 
@@ -308,75 +461,18 @@ private struct ToneStrip: View {
     let isActive: Bool
 
     var body: some View {
-        let stops = PresetVisuals.toneStops(for: preset)
-
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: stops,
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: PresetVisuals.toneStops(for: preset),
+                    startPoint: .leading,
+                    endPoint: .trailing
                 )
-
-            // Soft film-edge vignette so the strip feels like a print strip.
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.35), lineWidth: 0.8)
-                .blendMode(.multiply)
-                .opacity(0.5)
-
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    Color.white.opacity(isActive ? 0.28 : 0.14),
-                    lineWidth: 1
-                )
-
-            // Tiny tick marks — like a contact sheet edge.
-            HStack(spacing: 0) {
-                ForEach(0..<4, id: \.self) { index in
-                    if index > 0 {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.18))
-                            .frame(width: 1, height: 8)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-            .padding(.horizontal, 6)
-        }
-        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-        .accessibilityHidden(true)
-    }
-}
-
-// MARK: - Background
-
-private struct PopoverBackground: View {
-    var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-
-            // Warm dark grade-bay wash so it feels like a color suite, not a form.
-            LinearGradient(
-                colors: [
-                    Color(red: 0.10, green: 0.10, blue: 0.12).opacity(0.92),
-                    Color(red: 0.07, green: 0.07, blue: 0.09).opacity(0.96)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
             )
-
-            // Subtle top highlight.
-            LinearGradient(
-                colors: [
-                    Color.white.opacity(0.06),
-                    Color.clear
-                ],
-                startPoint: .top,
-                endPoint: .center
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isActive ? 0.3 : 0.15), lineWidth: 1)
             )
-        }
+            .accessibilityHidden(true)
     }
 }

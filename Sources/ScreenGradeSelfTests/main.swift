@@ -12,10 +12,62 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     }
 }
 
+func expectThrows(_ message: String, _ work: () throws -> Void) throws {
+    do {
+        try work()
+    } catch {
+        return
+    }
+    throw TestFailure(description: message)
+}
+
 func identityTable() throws -> DisplayGammaTable {
     let values = (0..<1_024).map { Float($0) / 1_023 }
     return try DisplayGammaTable(red: values, green: values, blue: values)
 }
+
+/// A non-identity, channel-asymmetric baseline: what a real display profile
+/// with a tone curve and a slight white-point trim looks like.
+func profileTable(darken: Float = 1.1, blueTrim: Float = 0.98) throws -> DisplayGammaTable {
+    let values = (0..<1_024).map { Float($0) / 1_023 }
+    return try DisplayGammaTable(
+        red: values.map { powf($0, darken) },
+        green: values.map { powf($0, darken) },
+        blue: values.map { powf($0, darken) * blueTrim }
+    )
+}
+
+let defaultProfile = try! profileTable()
+let identity = try! identityTable()
+
+/// The strongest per-channel difference between two presets as the eye sees
+/// it: black & white looks are compared on luma, because the grayscale filter
+/// collapses the channels.
+func perceivedCurve(_ preset: ColorPreset) throws -> [[Float]] {
+    let table = try LUTGenerator.makeTable(from: identityTable(), preset: preset)
+    guard preset.forcesGrayscale else {
+        return [table.red, table.green, table.blue]
+    }
+    return [table.red.indices.map {
+        (0.2126 * table.red[$0]) + (0.7152 * table.green[$0]) + (0.0722 * table.blue[$0])
+    }]
+}
+
+func perceivedDistance(_ a: [[Float]], _ b: [[Float]]) -> Float {
+    var worst: Float = 0
+    for channel in 0..<max(a.count, b.count) {
+        let x = a[min(channel, a.count - 1)]
+        let y = b[min(channel, b.count - 1)]
+        for index in x.indices {
+            worst = max(worst, abs(x[index] - y[index]))
+        }
+    }
+    return worst
+}
+
+/// About three 8-bit steps. Natural Punch, the subtlest look people actually
+/// reach for, sits at 3.4 steps from no grade at all.
+let visibleDifference: Float = 3.0 / 255
 
 let tests: [(String, () throws -> Void)] = [
     ("Neutral preserves the captured baseline", {
@@ -42,7 +94,7 @@ let tests: [(String, () throws -> Void)] = [
     }),
     ("Accuracy-first looks respect the MacBook Air's calibrated white point", {
         // Essentials and Video Correction exist to stay truthful to the panel.
-        // Signature and Cinema looks are allowed to have a point of view.
+        // Film Looks, Night, and Cinema Tones are allowed to have a point of view.
         for preset in ColorPreset.allCases where preset.category.isRestrained {
             let gains = preset.parameters.channelGains
             for gain in [gains.red, gains.green, gains.blue] {
@@ -102,11 +154,11 @@ let tests: [(String, () throws -> Void)] = [
         try expect(result.blue.last! > result.green.last!, "Cool blue should exceed green")
         try expect(result.green.last! > result.red.last!, "Cool green should exceed red")
     }),
-    ("Dense Print deepens midtones vs Cinema Neutral", {
+    ("Dense Print deepens midtones vs Crisp", {
         let baseline = try identityTable()
-        let neutral = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
+        let neutral = try LUTGenerator.makeTable(from: baseline, preset: .crisp)
         let dense = try LUTGenerator.makeTable(from: baseline, preset: .densePrint)
-        try expect(dense.red[512] < neutral.red[512], "Dense Print should sit under Cinema Neutral in midtones")
+        try expect(dense.red[512] < neutral.red[512], "Dense Print should sit under Crisp in midtones")
     }),
     ("Matte lifts the black point", {
         let baseline = try identityTable()
@@ -155,40 +207,16 @@ let tests: [(String, () throws -> Void)] = [
         try expect(abs(evening.red.last! - 0.78) < 0.0001, "Evening peak output was incorrect")
         try expect(evening.red[256] < baseline.red[256] * 0.78 + 0.02, "Evening lost its shadow contrast when dimming")
     }),
-    ("Open Air opens midtones without becoming a flat curve", {
-        let baseline = try identityTable()
-        let result = try LUTGenerator.makeTable(from: baseline, preset: .openAir)
-        try expect(result.red[256] > baseline.red[256], "Open Air did not lift the lower midtones")
-        try expect(result.red[767] > baseline.red[767] - 0.02, "Open Air lost too much highlight energy")
-    }),
     ("Low-Light Lift reveals dark video detail", {
         let baseline = try identityTable()
         let result = try LUTGenerator.makeTable(from: baseline, preset: .lowLightLift)
         try expect(result.red[128] > baseline.red[128], "Low-Light Lift did not open deep shadows")
         try expect(result.red[896] < 0.94, "Low-Light Lift pushed bright tones too close to clipping")
     }),
-    ("Shadow Detail protects near blacks from a crushed look", {
-        let baseline = try identityTable()
-        let detail = try LUTGenerator.makeTable(from: baseline, preset: .shadowDetail)
-        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
-        try expect(detail.red[128] > cinema.red[128], "Shadow Detail did not preserve more near-black detail")
-    }),
     ("Washed-Out Fix darkens midtones", {
         let baseline = try identityTable()
         let result = try LUTGenerator.makeTable(from: baseline, preset: .washedOutFix)
         try expect(result.red[512] < baseline.red[512], "Washed-Out Fix did not darken midtones")
-    }),
-    ("Every non-neutral preset has a distinct curve signature", {
-        let baseline = try identityTable()
-        var signatures = Set<String>()
-        for preset in ColorPreset.allCases where preset != .neutral {
-            let table = try LUTGenerator.makeTable(from: baseline, preset: preset)
-            let samples = [128, 384, 640, 896].flatMap { index in
-                [table.red[index], table.green[index], table.blue[index]]
-            }
-            let signature = samples.map { String(format: "%.4f", $0) }.joined(separator: ",")
-            try expect(signatures.insert(signature).inserted, "\(preset) duplicates another preset")
-        }
     }),
     ("Every preset belongs to exactly one menu category", {
         let groupedPresets = PresetCategory.allCases.flatMap { category in
@@ -217,11 +245,11 @@ let tests: [(String, () throws -> Void)] = [
         try expect(noir.red[256] < mono.red[256], "Noir should crush shadows harder than Mono")
         try expect(noir.red[768] > mono.red[768], "Noir should push highlights harder than Mono")
     }),
-    ("Golden Hour and Blue Hour carry distinct white points", {
+    ("Warm Print and Blue Hour carry distinct white points", {
         let baseline = try identityTable()
-        let golden = try LUTGenerator.makeTable(from: baseline, preset: .goldenHour)
+        let golden = try LUTGenerator.makeTable(from: baseline, preset: .warmPrint)
         let blue = try LUTGenerator.makeTable(from: baseline, preset: .blueHour)
-        try expect(golden.red.last! > golden.blue.last!, "Golden Hour should warm the white point")
+        try expect(golden.red.last! > golden.blue.last!, "Warm Print should warm the white point")
         try expect(blue.blue.last! > blue.red.last!, "Blue Hour should cool the white point")
     }),
     ("Velvet Night opens shadows and Sunwash lifts the toe", {
@@ -231,7 +259,7 @@ let tests: [(String, () throws -> Void)] = [
         try expect(velvet.blue[128] > baseline.blue[128], "Velvet Night did not reveal night detail")
         try expect(sunwash.red[32] > baseline.red[32], "Sunwash did not lift the black point")
     }),
-    ("Paper Print warms the mono curve", {
+    ("Paper Print keeps its warm curve under the filter", {
         let result = try LUTGenerator.makeTable(from: identityTable(), preset: .paperPrint)
         try expect(result.red.last! > result.green.last!, "Paper Print red should exceed green")
         try expect(result.green.last! > result.blue.last!, "Paper Print green should exceed blue")
@@ -242,80 +270,6 @@ let tests: [(String, () throws -> Void)] = [
         try expect(result.red[256] > baseline.red[256], "High Key did not lift the lower midtones")
         try expect(ColorPreset.highKey.forcesGrayscale, "High Key should force grayscale")
     }),
-    ("Controller applies a transformed preset", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.warmPrint)
-        try expect(controller.activePreset == .warmPrint, "Active preset did not update")
-        try expect(provider.applications.count == 1, "Expected exactly one display write")
-        try expect(provider.grayscaleEnabled == false, "Color presets should not force grayscale")
-        try expect(
-            provider.applications[0].table.blue.last! < provider.applications[0].table.red.last!,
-            "Controller did not write the transformed table"
-        )
-    }),
-    ("Mono presets enable and clear system grayscale", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.noir)
-        try expect(provider.grayscaleEnabled == true, "Noir should enable grayscale")
-        try expect(provider.grayscaleTint == .neutral, "Noir should use neutral mono tint")
-        try controller.apply(.warmPrint)
-        try expect(provider.grayscaleEnabled == false, "Leaving mono should clear grayscale")
-        try controller.apply(.paperPrint)
-        try expect(provider.grayscaleEnabled == true, "Paper Print should enable grayscale")
-        try expect(provider.grayscaleTint == .warm, "Paper Print should use warm mono tint")
-        try controller.apply(.silverScreen)
-        try expect(provider.grayscaleTint == .silver, "Silver Screen should use silver mono tint")
-        controller.shutdown()
-        try expect(provider.grayscaleEnabled == false, "Shutdown should clear grayscale")
-    }),
-    ("Failed writes preserve the previous preset", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.dim)
-        provider.applyError = .applyFailed(1)
-
-        do {
-            try controller.apply(.densePrint)
-            throw TestFailure(description: "The failed display write did not throw")
-        } catch let error as DisplayColorError {
-            try expect(error == .applyFailed(1), "The wrong display error was reported")
-        }
-        try expect(controller.activePreset == .dim, "A failed write changed the active preset")
-    }),
-    ("Shutdown restores the captured baseline", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.cinemaNeutral)
-        controller.shutdown()
-        try expect(provider.applications.last?.table == provider.tables[1], "Baseline was not restored")
-        try expect(controller.activePreset == .neutral, "Shutdown did not return to Neutral")
-    }),
-    ("Main-display changes restore and reapply", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.coolPrint)
-        provider.currentDisplayID = 2
-        try controller.handleMainDisplayChange()
-        try expect(controller.activePreset == .coolPrint, "Preset was not retained for the new display")
-        try expect(
-            provider.applications.suffix(2).map(\.displayID) == [1, 2],
-            "Old and new displays were not updated in order"
-        )
-        try expect(
-            provider.applications[provider.applications.count - 2].table == provider.tables[1],
-            "The old display baseline was not restored"
-        )
-    }),
-    ("Restoration falls back to ColorSync", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        provider.applyError = .applyFailed(1)
-        controller.shutdown()
-        try expect(provider.colorSyncRestoreCount == 1, "ColorSync fallback was not invoked")
-    }),
-
     // MARK: - Curve engine
 
     ("A 0.5 contrast pivot matches the plain smoothstep", {
@@ -432,11 +386,11 @@ let tests: [(String, () throws -> Void)] = [
         }
     }),
 
-    // MARK: - Signature looks
+    // MARK: - Film looks
 
-    ("Signature looks commit to a point of view", {
+    ("Film looks commit to a point of view", {
         let baseline = try identityTable()
-        for preset in ColorPreset.allCases where preset.category == .signature {
+        for preset in ColorPreset.allCases where preset.category == .film {
             let table = try LUTGenerator.makeTable(from: baseline, preset: preset)
             var worst: Float = 0
             for index in stride(from: 0, to: 1_024, by: 16) {
@@ -444,7 +398,7 @@ let tests: [(String, () throws -> Void)] = [
                     worst = max(worst, abs(channel[index] - baseline.red[index]))
                 }
             }
-            try expect(worst > 0.03, "\(preset) is too timid to earn a place in Signature")
+            try expect(worst > 0.03, "\(preset) is too timid to earn a place in Film Looks")
         }
     }),
     ("Blockbuster puts teal in the shadows and warmth in the highlights", {
@@ -452,13 +406,13 @@ let tests: [(String, () throws -> Void)] = [
         try expect(table.blue[128] > table.red[128], "Blockbuster shadows should read cool")
         try expect(table.red[896] > table.blue[896], "Blockbuster highlights should read warm")
     }),
-    ("Bleach Bypass is steeper than Cinema Neutral and stays near-neutral", {
+    ("Bleach Bypass is steeper than Crisp and stays near-neutral", {
         let baseline = try identityTable()
         let bleach = try LUTGenerator.makeTable(from: baseline, preset: .bleachBypass)
-        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
+        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .crisp)
         let bleachRange = bleach.red[768] - bleach.red[256]
         let cinemaRange = cinema.red[768] - cinema.red[256]
-        try expect(bleachRange > cinemaRange, "Bleach Bypass should separate tones harder")
+        try expect(bleachRange > cinemaRange, "Bleach Bypass should separate tones harder than Crisp")
         try expect(
             abs(bleach.red[512] - bleach.blue[512]) < 0.02,
             "Bleach Bypass should read desaturated, not tinted"
@@ -499,53 +453,470 @@ let tests: [(String, () throws -> Void)] = [
         try expect(vintage.red.last! > vintage.blue.last!, "Vintage Reel should warm the white point")
         try expect(vintage.red[0] > 0.01, "Vintage Reel should lift the black point")
     }),
-    ("Startup clears grayscale left behind by an interrupted run", {
-        let provider = MockDisplayGammaProvider()
-        _ = try DisplayColorController(provider: provider)
-        try expect(provider.recoveryCount == 1, "Startup did not attempt grayscale recovery")
-    }),
-    ("A screen change on the same display re-asserts the active grade", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        try controller.apply(.blockbuster)
-        let writesAfterApply = provider.applications.count
-
-        // Sleep/wake fires this notification without changing the display ID,
-        // and can reset the transfer table underneath us.
-        try controller.handleMainDisplayChange()
-
-        try expect(
-            provider.applications.count == writesAfterApply + 1,
-            "The grade was not re-asserted after a same-display screen change"
-        )
-        try expect(
-            provider.applications.last?.displayID == 1,
-            "The grade was re-asserted to the wrong display"
-        )
-        try expect(controller.activePreset == .blockbuster, "The active preset changed unexpectedly")
-    }),
-    ("A screen change while Neutral does not touch the display", {
-        let provider = MockDisplayGammaProvider()
-        let controller = try DisplayColorController(provider: provider)
-        let writesBefore = provider.applications.count
-        try controller.handleMainDisplayChange()
-        try expect(
-            provider.applications.count == writesBefore,
-            "Neutral should leave the display alone on a screen change"
-        )
-    }),
-    ("Chrome and Three-Strip separate primaries harder than Cinema Neutral", {
+    ("Chrome and Three-Strip separate primaries harder than Crisp", {
         let baseline = try identityTable()
-        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .cinemaNeutral)
+        let cinema = try LUTGenerator.makeTable(from: baseline, preset: .crisp)
         let cinemaRange = cinema.red[768] - cinema.red[256]
         for preset in [ColorPreset.chrome, .threeStrip] {
             let table = try LUTGenerator.makeTable(from: baseline, preset: preset)
             try expect(
                 table.red[768] - table.red[256] > cinemaRange,
-                "\(preset) should carry more tonal separation than Cinema Neutral"
+                "\(preset) should carry more tonal separation than Crisp"
             )
         }
-    })
+    }),
+
+    // MARK: - Catalogue stays meaningful
+
+    ("Every look is visibly different from Off", {
+        let off = try perceivedCurve(.neutral)
+        for preset in ColorPreset.allCases where preset != .neutral {
+            let distance = perceivedDistance(try perceivedCurve(preset), off)
+            try expect(
+                distance >= visibleDifference,
+                "\(preset) is only \(distance * 255)/255 away from Off — nobody will see it"
+            )
+        }
+    }),
+    ("No two looks are near-copies of each other", {
+        let presets = ColorPreset.allCases.filter { $0 != .neutral }
+        for (offset, first) in presets.enumerated() {
+            for second in presets.dropFirst(offset + 1)
+            where first.forcesGrayscale == second.forcesGrayscale {
+                let distance = perceivedDistance(try perceivedCurve(first), try perceivedCurve(second))
+                try expect(
+                    distance >= visibleDifference,
+                    "\(first) and \(second) are only \(distance * 255)/255 apart"
+                )
+            }
+        }
+    }),
+    ("Persisted identifiers stay stable", {
+        // Favourites, the remembered look, and per-look strength are stored by
+        // raw value. Renaming one of these silently loses someone's settings.
+        for raw in ["neutral", "naturalPunch", "washedOutFix", "crisp", "evening", "noir"] {
+            try expect(ColorPreset(rawValue: raw) != nil, "Preset id \(raw) disappeared")
+        }
+    }),
+
+    // MARK: - Strength and validation
+
+    ("Strength 0 is exactly the baseline and 1 is the full look", {
+        let baseline = try profileTable()
+        let zero = try LUTGenerator.makeTable(from: baseline, preset: .washedOutFix, strength: 0)
+        let full = try LUTGenerator.makeTable(from: baseline, preset: .washedOutFix, strength: 1)
+        let implicit = try LUTGenerator.makeTable(from: baseline, preset: .washedOutFix)
+        try expect(zero == baseline, "Strength 0 changed the display")
+        try expect(full == implicit, "Strength 1 is not the full look")
+    }),
+    ("Half strength sits between Off and the full look and stays monotonic", {
+        let baseline = try identityTable()
+        let half = try LUTGenerator.makeTable(from: baseline, preset: .deepContrast, strength: 0.5)
+        let full = try LUTGenerator.makeTable(from: baseline, preset: .deepContrast)
+        try expect(half.red[256] < baseline.red[256], "Half strength lost the look's direction")
+        try expect(half.red[256] > full.red[256], "Half strength is as strong as the full look")
+        try expect(zip(half.red, half.red.dropFirst()).allSatisfy { $0 <= $1 }, "Half strength is not monotonic")
+    }),
+    ("Out-of-range strength is clamped and non-finite strength is refused", {
+        let baseline = try identityTable()
+        let over = try LUTGenerator.makeTable(from: baseline, preset: .dim, strength: 4)
+        let full = try LUTGenerator.makeTable(from: baseline, preset: .dim)
+        try expect(over == full, "Strength above 1 was not clamped")
+        try expectThrows("NaN strength was accepted") {
+            _ = try LUTGenerator.makeTable(from: baseline, preset: .dim, strength: .nan)
+        }
+    }),
+    ("Invalid parameters are refused instead of producing a broken curve", {
+        let baseline = try identityTable()
+        for parameters in [
+            LUTParameters(gamma: -1),
+            LUTParameters(gamma: .nan),
+            LUTParameters(contrast: .infinity),
+            LUTParameters(outputLevel: 1.5),
+            LUTParameters(channelGains: RGBAdjustment(red: 2, green: 1, blue: 1)),
+            LUTParameters(shadowAdjustment: 1)
+        ] {
+            try expectThrows("Accepted invalid parameters \(parameters)") {
+                _ = try LUTGenerator.makeTable(from: baseline, parameters: parameters)
+            }
+        }
+    }),
+    ("Tables with non-finite samples are rejected", {
+        try expectThrows("A NaN sample was accepted") {
+            _ = try DisplayGammaTable(red: [0, .nan], green: [0, 1], blue: [0, 1])
+        }
+        try expectThrows("An infinite sample was accepted") {
+            _ = try DisplayGammaTable(red: [0, 1], green: [0, .infinity], blue: [0, 1])
+        }
+        let clamped = try DisplayGammaTable(red: [-0.2, 1.3], green: [0, 1], blue: [0, 1])
+        try expect(clamped.red == [0, 1], "Out-of-range samples were not clamped")
+    }),
+    ("Random valid parameters always give a bounded, monotonic curve", {
+        var generator = SeededGenerator(seed: 0x5C12_EE6A)
+        let baseline = try identityTable()
+        func random(_ range: ClosedRange<Float>) -> Float {
+            Float.random(in: range, using: &generator)
+        }
+        func randomRGB(_ range: ClosedRange<Float>) -> RGBAdjustment {
+            RGBAdjustment(red: random(range), green: random(range), blue: random(range))
+        }
+        for _ in 0..<400 {
+            let parameters = LUTParameters(
+                gamma: random(0.7...1.4),
+                contrast: random(0...0.7),
+                contrastPivot: random(0.3...0.7),
+                outputLevel: random(0.4...1),
+                channelGains: randomRGB(0.75...1),
+                channelGamma: randomRGB(0.9...1.1),
+                channelContrast: randomRGB(0.7...1.2),
+                blackLift: random(0...0.04),
+                channelBlackLift: randomRGB(0...0.04),
+                shadowAdjustment: random(-0.12...0.12),
+                highlightAdjustment: random(-0.12...0.12),
+                shadowTint: randomRGB(-0.05...0.05),
+                midtoneTint: randomRGB(-0.05...0.05),
+                highlightTint: randomRGB(-0.05...0.05)
+            )
+            guard parameters.isUsable else { continue }
+            let table = try LUTGenerator.makeTable(from: baseline, parameters: parameters)
+            for channel in [table.red, table.green, table.blue] {
+                try expect(channel.allSatisfy { $0.isFinite && (0...1).contains($0) }, "\(parameters) left [0, 1]")
+                try expect(
+                    zip(channel, channel.dropFirst()).allSatisfy { $0 <= $1 },
+                    "\(parameters) produced a non-monotonic curve"
+                )
+            }
+        }
+    }),
+
+    // MARK: - Controller: startup and recovery
+
+    ("Black & white recovery runs first, even when the display can't be read", {
+        let display = FakeDisplay()
+        display.captureErrors[1] = .captureFailed(1001)
+        let controller = DisplayColorController(provider: display)
+        try expect(display.log.first == "recover", "Recovery did not run before the first capture")
+        try expect(display.recoveryCount == 1, "Recovery did not run")
+        guard case .unavailable = controller.status else {
+            throw TestFailure(description: "An unreadable display was not reported as unavailable")
+        }
+    }),
+    ("A display that becomes readable again recovers by itself", {
+        let display = FakeDisplay()
+        display.captureErrors[1] = .captureFailed(1001)
+        let controller = DisplayColorController(provider: display)
+        display.captureErrors[1] = nil
+        try controller.reconcile(afterSystemEvent: false)
+        try expect(controller.status == .off, "Did not recover once the display could be read")
+        try controller.select(.crisp)
+        try expect(controller.status == .applied, "Could not apply after recovering")
+    }),
+
+    // MARK: - Controller: applying
+
+    ("Selecting a look writes it on top of the real baseline and verifies it", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.warmPrint)
+        let expected = try LUTGenerator.makeTable(from: profileTable(), preset: .warmPrint)
+        try expect(display.shown[1] == expected, "The look was not built on the captured baseline")
+        try expect(controller.status == .applied, "A verified write was not reported as applied")
+        try expect(controller.selection == .warmPrint, "Selection did not update")
+    }),
+    ("A repeat tap on the active look does not rewrite the display", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.crisp)
+        let writes = display.writes.count
+        try controller.select(.crisp)
+        try expect(display.writes.count == writes, "The same look was written twice")
+    }),
+    ("Strength changes rewrite the display; strength while paused waits", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.washedOutFix, strength: 1)
+        try controller.setStrength(0.4)
+        let expected = try LUTGenerator.makeTable(from: identityTable(), preset: .washedOutFix, strength: 0.4)
+        try expect(display.shown[1] == expected, "Strength was not applied")
+        try controller.setPaused(true)
+        let writes = display.writes.count
+        try controller.setStrength(0.9)
+        try expect(display.writes.count == writes, "Strength wrote to the display while paused")
+        try controller.setPaused(false)
+        let resumed = try LUTGenerator.makeTable(from: identityTable(), preset: .washedOutFix, strength: 0.9)
+        try expect(display.shown[1] == resumed, "Resume did not use the new strength")
+    }),
+    ("Pause shows the screen's own colours and keeps the selection", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.noir)
+        try controller.setPaused(true)
+        try expect(display.shown[1] == defaultProfile, "Pause did not restore the baseline")
+        try expect(!display.grayscaleOn, "Pause left black & white on")
+        try expect(controller.status == .paused, "Status is not paused")
+        try expect(controller.selection == .noir, "Pause forgot the selected look")
+        try controller.setPaused(false)
+        try expect(display.grayscaleOn, "Resume did not bring black & white back")
+        try expect(controller.status == .applied, "Resume did not re-apply")
+    }),
+    ("A failed write keeps the previous look and selection", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.dim)
+        display.applyErrors[1] = .applyFailed(1)
+        try expectThrows("The failed write did not throw") {
+            try controller.select(.densePrint)
+        }
+        try expect(controller.selection == .dim, "A failed write changed the selection")
+        try expect(controller.status == .applied, "A failed write changed the status of the old look")
+    }),
+    ("A display that ignores writes is reported, not shown as applied", {
+        let display = FakeDisplay()
+        display.ignoresWrites = true
+        let controller = DisplayColorController(provider: display)
+        try expectThrows("An ignored write was reported as success") {
+            try controller.select(.chrome)
+        }
+        try expect(controller.status == .unavailable(.didNotStick), "Ignored write was not reported")
+        try expect(!controller.ownsDisplay, "Claimed ownership of a table that never landed")
+    }),
+    ("Black & white lands after the curve, never before", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        display.log.removeAll()
+        try controller.select(.mono)
+        let write = display.log.firstIndex(of: "write:1")
+        let gray = display.log.firstIndex(of: "gray:on")
+        try expect(write != nil && gray != nil && write! < gray!, "Grayscale was enabled before the curve: \(display.log)")
+    }),
+    ("When black & white is unavailable the curve is rolled back", {
+        let display = FakeDisplay(baseline: try profileTable())
+        display.grayscaleAvailable = false
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.crisp)
+        let crispTable = display.shown[1]
+        try expectThrows("Unavailable grayscale was reported as success") {
+            try controller.select(.noir)
+        }
+        try expect(display.shown[1] == crispTable, "The Noir curve was left on without its filter")
+        try expect(controller.selection == .crisp, "Selection moved to an unavailable look")
+    }),
+    ("Leaving black & white turns the filter off", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.noir)
+        try expect(display.grayscaleOn, "Noir did not turn grayscale on")
+        try controller.select(.warmPrint)
+        try expect(!display.grayscaleOn, "Leaving black & white did not turn it off")
+        try controller.select(.paperPrint)
+        controller.shutdown()
+        try expect(!display.grayscaleOn, "Quit did not turn grayscale off")
+    }),
+
+    // MARK: - Controller: staying honest
+
+    ("A macOS reset (wake) is re-applied", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.blockbuster)
+        let graded = display.shown[1]
+        display.shown[1] = try profileTable() // macOS puts the profile back
+        try controller.reconcile(afterSystemEvent: true)
+        try expect(display.shown[1] == graded, "The look was not re-applied after a reset")
+        try expect(controller.status == .applied, "Status did not return to applied")
+    }),
+    ("A new colour profile after a system event becomes the new Off", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.crisp)
+        let newProfile = try profileTable(darken: 0.95, blueTrim: 1)
+        display.shown[1] = newProfile
+        try controller.reconcile(afterSystemEvent: true)
+        let expected = try LUTGenerator.makeTable(from: newProfile, preset: .crisp)
+        try expect(display.shown[1] == expected, "The look was not rebuilt on the new profile")
+        try controller.select(.neutral)
+        try expect(display.shown[1] == newProfile, "Off restored the stale profile")
+    }),
+    ("Another app writing colours makes ScreenGrade step back, not fight", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.chrome)
+        let foreign = try profileTable(darken: 1.3, blueTrim: 0.7)
+        display.shown[1] = foreign
+        try controller.reconcile(afterSystemEvent: false) // challenged once
+        try expect(controller.status == .applied, "Gave up after a single foreign write")
+        display.shown[1] = foreign
+        try controller.reconcile(afterSystemEvent: false) // it came back: yield
+        try expect(controller.status == .overridden(.anotherApp), "Did not report the other app")
+        let writes = display.writes.count
+        try controller.reconcile(afterSystemEvent: false)
+        controller.shutdown()
+        try expect(display.writes.count == writes, "Kept writing after stepping back")
+        try expect(display.shown[1] == foreign, "Quit overwrote the other app's colours")
+        try controller.retry()
+        try expect(controller.status == .applied, "Retry did not take the screen back")
+    }),
+    ("A reset storm stops re-applying after a bounded number of tries", {
+        let display = FakeDisplay(baseline: try profileTable())
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let controller = DisplayColorController(provider: display, now: { clock })
+        try controller.select(.nordic)
+        for _ in 0...DisplayColorController.maxResetsPerMinute {
+            display.shown[1] = try profileTable()
+            clock.addTimeInterval(2)
+            try controller.reconcile(afterSystemEvent: false)
+        }
+        try expect(controller.status == .overridden(.anotherApp), "Re-applied forever")
+    }),
+    ("Black & white turned off in System Settings is respected", {
+        let display = FakeDisplay()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.noir)
+        display.grayscaleOn = false // the person switched Color Filters off
+        try controller.reconcile(afterSystemEvent: false)
+        try expect(controller.status == .overridden(.grayscaleTurnedOff), "Did not notice")
+        try expect(!display.grayscaleOn, "Fought the person's choice")
+        try controller.retry()
+        try expect(display.grayscaleOn, "Retry did not turn black & white back on")
+    }),
+    ("While Off, quitting never writes a stale baseline", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        let newer = try profileTable(darken: 0.9, blueTrim: 0.95)
+        display.shown[1] = newer // another utility or a profile change
+        try controller.reconcile(afterSystemEvent: false)
+        controller.shutdown()
+        try expect(display.writes.isEmpty, "An ungraded quit wrote to the display")
+        try expect(display.shown[1] == newer, "Quit undid a newer calibration")
+        try controller.select(.crisp)
+        let expected = try LUTGenerator.makeTable(from: newer, preset: .crisp)
+        try expect(display.shown[1] == expected, "The next look ignored the newer calibration")
+    }),
+    ("Quit hands back exactly the captured baseline", {
+        let display = FakeDisplay(baseline: try profileTable())
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.densePrint)
+        controller.shutdown()
+        try expect(display.shown[1] == defaultProfile, "Quit did not restore the baseline")
+        try expect(controller.status == .off, "Quit did not report Off")
+    }),
+
+    // MARK: - Controller: switching displays
+
+    ("Switching the main display moves the look", {
+        let display = FakeDisplay()
+        display.shown[2] = try profileTable()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.coolPrint)
+        display.mainID = 2
+        try controller.reconcile(afterSystemEvent: true)
+        try expect(display.shown[1] == identity, "The old display was not handed back")
+        let expected = try LUTGenerator.makeTable(from: profileTable(), preset: .coolPrint)
+        try expect(display.shown[2] == expected, "The look did not move to the new display")
+        try expect(controller.displayID == 2, "Target did not update")
+    }),
+    ("An unreadable new display is reported and never written to the old one", {
+        let display = FakeDisplay()
+        display.shown[2] = try identityTable()
+        display.captureErrors[2] = .captureFailed(1001)
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.noir)
+        display.mainID = 2
+        try expectThrows("An unreadable display switch was reported as success") {
+            try controller.switchToMainDisplay()
+        }
+        try expect(controller.displayID == 2, "The controller still targets the old display")
+        guard case .unavailable = controller.status else {
+            throw TestFailure(description: "Status still claims the look is applied")
+        }
+        try expect(!display.grayscaleOn, "Black & white left on for a look that isn't showing")
+        display.captureErrors[2] = nil
+        display.writes.removeAll()
+        try controller.retry()
+        try expect(display.writes.allSatisfy { $0 == 2 }, "A later write went to the old display")
+        try expect(controller.status == .applied, "Retry did not apply on the new display")
+    }),
+    ("An unplugged old display never causes a global reset", {
+        let display = FakeDisplay()
+        display.shown[2] = try identityTable()
+        let controller = DisplayColorController(provider: display)
+        try controller.select(.matte)
+        display.applyErrors[1] = .applyFailed(1001) // display 1 is gone
+        display.mainID = 2
+        try controller.switchToMainDisplay()
+        try expect(controller.status == .applied, "Losing the old display broke the new one")
+    }),
+
+    // MARK: - Black & white ownership
+
+    ("Black & white restores the person's previous Color Filter", {
+        let preferences = FakeColorFilterPreferences(
+            state: ColorFilterState(enabled: true, type: 4, grayscaleIntensity: 0.3)
+        )
+        let store = FakeRecoveryStore()
+        let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
+        try expect(owner.enable(), "Enable failed")
+        try expect(preferences.state.isGrayscaleOn, "Grayscale is not on")
+        try expect(store.saved != nil, "Nothing was recorded for crash recovery")
+        owner.restore()
+        try expect(preferences.state == ColorFilterState(enabled: true, type: 4, grayscaleIntensity: 0.3), "Not restored")
+        try expect(store.saved == nil, "Recovery record left behind")
+    }),
+    ("A Color Filter changed in System Settings is never overwritten", {
+        let preferences = FakeColorFilterPreferences(
+            state: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 1)
+        )
+        let store = FakeRecoveryStore()
+        let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
+        _ = owner.enable()
+        let personsChoice = ColorFilterState(enabled: true, type: 5, grayscaleIntensity: 1)
+        preferences.state = personsChoice
+        owner.restore()
+        try expect(preferences.state == personsChoice, "Restore overwrote a newer choice")
+        try expect(store.saved == nil, "Recovery record left behind")
+    }),
+    ("A crash record is restored on next launch, unless already fixed", {
+        let store = FakeRecoveryStore()
+        store.saved = ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+        let stuck = FakeColorFilterPreferences(state: .screenGradeGrayscale)
+        GrayscaleFilterOwner(preferences: stuck, store: store).recoverOrphan()
+        try expect(!stuck.state.enabled, "A stuck grayscale filter was not turned off")
+        try expect(store.saved == nil, "Recovery record left behind")
+
+        store.saved = ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+        let fixed = FakeColorFilterPreferences(state: ColorFilterState(enabled: true, type: 5, grayscaleIntensity: 1))
+        GrayscaleFilterOwner(preferences: fixed, store: store).recoverOrphan()
+        try expect(fixed.state.type == 5 && fixed.state.enabled, "Recovery overwrote the person's own fix")
+    }),
+    ("A missing Color Filter API clears the stale record and reports failure", {
+        let store = FakeRecoveryStore()
+        store.saved = ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0)
+        let missing = FakeColorFilterPreferences(state: .screenGradeGrayscale)
+        missing.isAvailable = false
+        let owner = GrayscaleFilterOwner(preferences: missing, store: store)
+        owner.recoverOrphan()
+        try expect(store.saved == nil, "A stale record survives forever")
+        try expect(!owner.enable(), "Reported success without an API")
+    }),
+    ("A Color Filter setter that does nothing is reported as failure", {
+        let preferences = FakeColorFilterPreferences(state: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0))
+        preferences.ignoresWrites = true
+        let store = FakeRecoveryStore()
+        let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
+        try expect(!owner.enable(), "A no-op setter was reported as success")
+        try expect(store.saved == nil, "A failed enable left a recovery record")
+    }),
+    ("Re-selecting black & white after the person turned it off starts fresh", {
+        let preferences = FakeColorFilterPreferences(state: ColorFilterState(enabled: false, type: 1, grayscaleIntensity: 0))
+        let store = FakeRecoveryStore()
+        let owner = GrayscaleFilterOwner(preferences: preferences, store: store)
+        _ = owner.enable()
+        let personsChoice = ColorFilterState(enabled: true, type: 3, grayscaleIntensity: 1)
+        preferences.state = personsChoice
+        try expect(owner.enable(), "Could not turn grayscale back on")
+        owner.restore()
+        try expect(preferences.state == personsChoice, "Did not restore to the person's newer choice")
+    }),
 ]
 
 var failures = 0
@@ -566,59 +937,122 @@ if failures == 0 {
     exit(1)
 }
 
-private final class MockDisplayGammaProvider: DisplayGammaProviding {
-    struct Application {
-        let displayID: CGDirectDisplayID
-        let table: DisplayGammaTable
-    }
+// MARK: - Fakes
 
-    var currentDisplayID: CGDirectDisplayID = 1
-    var applications: [Application] = []
-    var applyError: DisplayColorError?
-    var colorSyncRestoreCount = 0
+/// A display system with real state: what each display shows, which can be
+/// changed underneath the controller, reads and writes that can fail, and a
+/// display that can silently ignore writes.
+private final class FakeDisplay: DisplayGammaProviding {
+    var mainID: CGDirectDisplayID = 1
+    var shown: [CGDirectDisplayID: DisplayGammaTable]
+    var captureErrors: [CGDirectDisplayID: DisplayColorError] = [:]
+    var applyErrors: [CGDirectDisplayID: DisplayColorError] = [:]
+    var ignoresWrites = false
+    var writes: [CGDirectDisplayID] = []
+    var log: [String] = []
+
+    var grayscaleAvailable = true
+    var grayscaleOn = false
+    private(set) var grayscaleOwned = false
     var recoveryCount = 0
-    var grayscaleEnabled = false
-    var grayscaleTint: GrayscaleTint = .neutral
-    let tables: [CGDirectDisplayID: DisplayGammaTable]
 
-    init() {
-        let values = (0..<1_024).map { Float($0) / 1_023 }
-        let baseline = try! DisplayGammaTable(red: values, green: values, blue: values)
-        tables = [1: baseline, 2: baseline]
+    init(baseline: DisplayGammaTable? = nil) {
+        shown = [1: baseline ?? (try! identityTable())]
     }
 
     func mainDisplayID() -> CGDirectDisplayID {
-        currentDisplayID
+        mainID
     }
 
     func captureTable(for displayID: CGDirectDisplayID) throws -> DisplayGammaTable {
-        guard let table = tables[displayID] else {
-            throw DisplayColorError.invalidGammaTable
-        }
+        log.append("capture:\(displayID)")
+        if let error = captureErrors[displayID] { throw error }
+        guard let table = shown[displayID] else { throw DisplayColorError.invalidGammaTable }
         return table
     }
 
     func applyTable(_ table: DisplayGammaTable, to displayID: CGDirectDisplayID) throws {
-        if let applyError {
-            throw applyError
+        if let error = applyErrors[displayID] { throw error }
+        log.append("write:\(displayID)")
+        writes.append(displayID)
+        if !ignoresWrites {
+            shown[displayID] = table
         }
-        applications.append(Application(displayID: displayID, table: table))
     }
 
-    func restoreColorSyncSettings() {
-        colorSyncRestoreCount += 1
+    func enableGrayscale() -> GrayscaleBackend {
+        guard grayscaleAvailable else { return .unavailable }
+        log.append("gray:on")
+        grayscaleOn = true
+        grayscaleOwned = true
+        return .systemFilter
     }
 
-    func setGrayscaleEnabled(_ enabled: Bool, tint: GrayscaleTint) {
-        grayscaleEnabled = enabled
-        grayscaleTint = tint
+    func disableGrayscale() {
+        log.append("gray:off")
+        grayscaleOn = false
+        grayscaleOwned = false
     }
 
-    func isGrayscaleEnabled() -> Bool {
-        grayscaleEnabled
+    var ownsGrayscale: Bool {
+        grayscaleOwned
+    }
+
+    func isOwnedGrayscaleStillActive() -> Bool {
+        grayscaleOwned && grayscaleOn
     }
 
     func recoverInterruptedGrayscale() {
+        log.append("recover")
         recoveryCount += 1
+    }
+}
+
+private final class FakeColorFilterPreferences: ColorFilterPreferences {
+    var state: ColorFilterState
+    var isAvailable = true
+    var ignoresWrites = false
+
+    init(state: ColorFilterState) {
+        self.state = state
+    }
+
+    func read() -> ColorFilterState {
+        state
+    }
+
+    func write(_ state: ColorFilterState) {
+        if !ignoresWrites {
+            self.state = state
+        }
+    }
+}
+
+private final class FakeRecoveryStore: ColorFilterRecoveryStore {
+    var saved: ColorFilterState?
+
+    func load() -> ColorFilterState? {
+        saved
+    }
+
+    func save(_ state: ColorFilterState?) {
+        saved = state
+    }
+}
+
+/// Deterministic randomness so a failing fuzz case reproduces.
+private struct SeededGenerator: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        state = seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

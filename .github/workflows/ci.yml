@@ -11,6 +11,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run domain self-tests
         run: swift run ScreenGradeSelfTests
+      - name: Build with the Command Line Tools only (the documented no-Xcode path)
+        run: |
+          if [ -d /Library/Developer/CommandLineTools/usr/bin ]; then
+            DEVELOPER_DIR=/Library/Developer/CommandLineTools swift build --product ScreenGrade
+          else
+            echo "::warning::Command Line Tools not installed on this runner; skipping"
+          fi
       - name: Build and validate the distributable app
         run: |
           ./scripts/build-app.sh

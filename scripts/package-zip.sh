@@ -22,17 +22,23 @@ test -x "$APP_DIR/Contents/MacOS/$APP_NAME"
 # deliberately omitted: it adds a stray __MACOSX folder that confuses people
 # unzipping with anything other than Finder, and this bundle carries no
 # resource forks that would need it.
-rm -f "$ZIP_PATH"
-/usr/bin/ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
+# Build and verify the archive beside the old one, and only replace the old
+# one once the new one has passed. A failure leaves the last good zip intact.
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+NEW_ZIP="$WORK_DIR/$APP_NAME.zip"
+/usr/bin/ditto -c -k --keepParent "$APP_DIR" "$NEW_ZIP"
 
 # Unpack into a scratch directory and re-verify, so a corrupt archive is caught
 # here rather than by the first person who downloads it.
-VERIFY_DIR="$(mktemp -d)"
-trap 'rm -rf "$VERIFY_DIR"' EXIT
-/usr/bin/ditto -x -k "$ZIP_PATH" "$VERIFY_DIR"
+VERIFY_DIR="$WORK_DIR/verify"
+mkdir -p "$VERIFY_DIR"
+/usr/bin/ditto -x -k "$NEW_ZIP" "$VERIFY_DIR"
 /usr/bin/plutil -lint "$VERIFY_DIR/$APP_NAME.app/Contents/Info.plist" >/dev/null
 /usr/bin/codesign --verify --deep --strict "$VERIFY_DIR/$APP_NAME.app"
 test -x "$VERIFY_DIR/$APP_NAME.app/Contents/MacOS/$APP_NAME"
+
+mv -f "$NEW_ZIP" "$ZIP_PATH"
 
 VERSION="$(/usr/bin/defaults read "$APP_DIR/Contents/Info.plist" CFBundleShortVersionString)"
 printf '%s (version %s, %s)\n' "$ZIP_PATH" "$VERSION" "$(du -h "$ZIP_PATH" | cut -f1 | tr -d ' ')"
